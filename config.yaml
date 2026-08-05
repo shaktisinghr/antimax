@@ -1,0 +1,85 @@
+system:
+  update_frequency: "bi-weekly"
+  missing_score_penalty: 0.0  # Score to apply if a model hasn't taken a benchmark
+  score_normalization: "0-100"  # All scores normalized to 0-100 scale
+
+sources:
+  huggingface:
+    enabled: true
+    api_key_env: "HF_TOKEN"
+  codesota:
+    enabled: true
+    base_url: "https://api.codesota.org"
+
+use_cases:
+  development:
+    name: "Development & Coding"
+    description: "Benchmarks focused on software development, code generation, and agentic coding"
+    benchmarks:
+      agentic_coding:
+        weight: 0.25
+        source: "huggingface"
+        dataset_id: "SWE-bench/SWE-bench_Verified"
+        metric: "pass@1"
+        description: "Software engineering task completion"
+      
+      terminal_use:
+        weight: 0.25
+        source: "codesota"
+        dataset_id: "spider_v2"
+        metric: "exact_match"
+        description: "SQL and database query tasks"
+      
+      tool_use:
+        weight: 0.25
+        source: "huggingface"
+        dataset_id: "berkeley-function-calling-leaderboard/bfcl_v2"
+        metric: "accuracy"
+        description: "Function calling and tool use"
+      
+      long_form_context:
+        weight: 0.15
+        source: "codesota"
+        dataset_id: "ruler"
+        metric: "accuracy"
+        description: "Long context understanding"
+      
+      pushback:
+        weight: 0.10
+        source: "huggingface"
+        dataset_id: "OpenCompass/bullshit_bench"
+        metric: "accuracy"
+        description: "Resistance to false instructions"
+
+  reasoning:
+    name: "Reasoning & Analysis"
+    description: "Benchmarks focused on logical reasoning and analytical capabilities"
+    benchmarks:
+      math:
+        weight: 0.33
+        source: "huggingface"
+        dataset_id: "lighteval/MATH"
+        metric: "accuracy"
+        description: "Mathematical problem solving"
+      
+      logic:
+        weight: 0.33
+        source: "codesota"
+        dataset_id: "arc_challenge"
+        metric: "accuracy"
+        description: "Logical reasoning tasks"
+      
+      qa:
+        weight: 0.34
+        source: "huggingface"
+        dataset_id: "hotpotqa"
+        metric: "f1"
+        description: "Question answering with reasoning"
+
+model_aliases:
+  # Map different API names to canonical model names
+  "gpt-4o": ["gpt-4o", "GPT-4 Omni", "GPT-4O"]
+  "gpt-4-turbo": ["gpt-4-turbo", "GPT-4 Turbo"]
+  "claude-3.5-sonnet": ["claude-3.5-sonnet", "Claude 3.5 Sonnet", "claude-3-5-sonnet"]
+  "claude-3-opus": ["claude-3-opus", "Claude 3 Opus", "claude-opus"]
+  "gemini-2.0-flash": ["gemini-2.0-flash", "Gemini 2.0 Flash", "gemini-flash"]
