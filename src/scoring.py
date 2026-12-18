@@ -1,10 +1,16 @@
 """Normalization and fixed-denominator weighted scoring."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from .config import Benchmark, Config
 from .sources.base import RawScore
+
+
+# Bump when normalization, category scoring, eligibility or tie-breaking changes; it marks a
+# version break in the published history.
+METHOD_VERSION = "1"
 
 
 class ScoringError(ValueError):
@@ -26,6 +32,37 @@ def normalize(value: float, bench: Benchmark) -> float:
     return 100 * (value - lo) / (hi - lo)
 
 
+@dataclass(frozen=True)
+class NormalizedScore:
+    """Normalized observation; the raw value stays on the referenced RawScore."""
+    raw_score_ref: str
+    canonical_model_id: str
+    normalized_score_0_to_100: float
+    normalization_rule_id: str
+
+
+def normalization_rule_id(bench: Benchmark) -> str:
+    bounds = f"[{bench.min:g},{bench.max:g}]" if bench.scale == "bounded" else ""
+    return f"{bench.scale}{bounds}/{bench.direction}"
+
+
+def describe_transform(bench: Benchmark) -> str:
+    lo, hi = {"fraction": (0.0, 1.0), "percent": (0.0, 100.0)}.get(bench.scale, (bench.min, bench.max))
+    expr = f"(value - {lo:g}) / ({hi:g} - {lo:g})" if bench.direction == "higher_is_better" \
+        else f"({hi:g} - value) / ({hi:g} - {lo:g})"
+    return (f"score = 100 * {expr}; raw unit {bench.scale} in [{lo:g}, {hi:g}], {bench.direction}; "
+            "out-of-range values fail the run")
+
+
+def normalize_raw(raw: RawScore, bench: Benchmark, model: str) -> NormalizedScore:
+    return NormalizedScore(
+        raw_score_ref=f"{raw.source}:{raw.source_record_id}@{raw.source_revision}",
+        canonical_model_id=model,
+        normalized_score_0_to_100=normalize(raw.raw_value, bench),
+        normalization_rule_id=normalization_rule_id(bench),
+    )
+
+
 def canonical_model_id(raw: RawScore, aliases: dict[str, str]) -> str:
     return aliases.get(raw.model_id) or f"{raw.source}:{raw.model_id}"
 
@@ -44,9 +81,12 @@ def score_run(cfg: Config, raws: list[RawScore]) -> dict[str, Any]:
         key = (model, bench.key)
         if key in observations:
             raise ScoringError(f"conflicting results for {model} on {bench.key}; add a reviewed alias or fix the source")
+        norm = normalize_raw(raw, bench, model)
         observations[key] = {
             "benchmark": bench.key, "raw_value": raw.raw_value, "raw_unit": raw.raw_unit,
-            "normalized": normalize(raw.raw_value, bench), "source": raw.source,
+            "normalized": norm.normalized_score_0_to_100,
+            "normalization_rule_id": norm.normalization_rule_id,
+            "raw_score_ref": norm.raw_score_ref, "source": raw.source,
             "source_record_id": raw.source_record_id, "source_revision": raw.source_revision,
             "evaluation_date": raw.evaluation_date, "verification_status": raw.verification_status,
             "result_url": raw.result_url, "model_id_as_reported": raw.model_id,

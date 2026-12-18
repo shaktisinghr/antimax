@@ -1,11 +1,11 @@
 """CodeSOTA registry adapter (CC BY 4.0, attribute CodeSOTA and the result's source).
 
 All registry files are fetched from one commit SHA resolved at the start of the run.
-Assumed schema (verify against the pinned registry before enabling a benchmark):
+Schema (checked against kwikiel/codesota.com registry/, default branch master):
   datasets.json          list of {id, ...}
-  models.json            list of {id, name}
-  benchmark_results.json list of {id, dataset_id, model_id, metric, value, source_id?,
-                         date?, trust_tier?, source_url?}
+  models.json            list of {id, name, ...}
+  benchmark_results.json list of {id, model, dataset, metric, value, source, sourceUrl,
+                         accessDate, verified, ...}   (model/dataset are foreign keys)
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import math
 from typing import Any, Callable
 
 from ..config import Benchmark
-from .base import RawScore, SourceError, http_get_json
+from .base import Cache, RawScore, SourceError, http_get_json
 
 FILES = ("datasets", "models", "benchmark_results")
 
@@ -37,10 +37,18 @@ def resolve_revision(cfg: dict[str, Any], get: Callable[..., Any] = http_get_jso
     return sha
 
 
-def fetch_registry(cfg: dict[str, Any], get: Callable[..., Any] = http_get_json) -> tuple[str, dict]:
+def fetch_registry(
+    cfg: dict[str, Any], get: Callable[..., Any] = http_get_json, cache: Cache | None = None
+) -> tuple[str, dict]:
     sha = resolve_revision(cfg, get)
     base = f"https://raw.githubusercontent.com/{cfg['registry_repo']}/{sha}/{cfg['registry_path']}"
-    return sha, {name: get(f"{base}/{name}.json") for name in FILES}
+
+    def load(name: str) -> Any:
+        fetch = lambda: get(f"{base}/{name}.json")  # noqa: E731
+        # Files are read at an immutable commit SHA, so the SHA is part of the key.
+        return cache.get_or_fetch(("codesota", sha, name), fetch) if cache else fetch()
+
+    return sha, {name: load(name) for name in FILES}
 
 
 def parse_registry(
@@ -60,9 +68,9 @@ def parse_registry(
         for row in results:
             if not isinstance(row, dict):
                 raise SourceError("codesota result row is not an object")
-            if str(row.get("dataset_id")) != bench.dataset_id or row.get("metric") != bench.metric:
+            if str(row.get("dataset")) != bench.dataset_id or row.get("metric") != bench.metric:
                 continue
-            value, model = row.get("value"), models.get(str(row.get("model_id")))
+            value, model = row.get("value"), models.get(str(row.get("model")))
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise SourceError(f"{bench.key}: result {row.get('id')} has an invalid value")
             if model is None or not isinstance(model.get("name"), str):
@@ -74,10 +82,10 @@ def parse_registry(
                 source="codesota", source_record_id=str(row.get("id")), source_revision=sha,
                 fetched_at=fetched_at, model_id=model["name"], benchmark_key=bench.key,
                 source_dataset_id=bench.dataset_id, task_id=bench.task_id, metric=bench.metric,
-                raw_value=float(value), raw_unit=bench.scale, evaluation_date=row.get("date"),
-                verification_status=str(row.get("trust_tier") or "unspecified"),
+                raw_value=float(value), raw_unit=bench.scale, evaluation_date=None,  # accessDate is retrieval time, not evaluation time
+                verification_status="verified" if row.get("verified") is True else "unverified",
                 evaluation_protocol=bench.protocol,
-                result_url=row["source_url"] if str(row.get("source_url", "")).startswith("https://") else base,
+                result_url=row["sourceUrl"] if str(row.get("sourceUrl", "")).startswith("https://") else base,
             ))
         if not seen:
             raise SourceError(f"{bench.key}: no results returned where results are expected")

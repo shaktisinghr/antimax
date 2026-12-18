@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import math
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-KNOWN_SOURCES = {"huggingface", "codesota"}
+KNOWN_SOURCES = {"huggingface", "codesota", "export"}
+EXPORT_FORMATS = {"json", "csv"}
 SCALES = {"fraction", "percent", "bounded"}
 DIRECTIONS = {"higher_is_better", "lower_is_better"}
 WEIGHT_TOLERANCE = 1e-6
@@ -36,6 +38,11 @@ class Benchmark:
     require_verified: bool
     protocol: str | None
     docs_url: str | None
+    deprecated: bool = False
+    replaced_by: str | None = None
+    export_url: str | None = None
+    export_format: str | None = None
+    artifact_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -89,8 +96,12 @@ def parse_config(raw: dict[str, Any]) -> Config:
     for name, src in sources.items():
         if name not in KNOWN_SOURCES:
             raise ConfigError(f"unknown source {name!r}")
-        if "base_url" in src:
-            _https(src["base_url"], f"sources.{name}.base_url")
+        hosts = src.get("allowed_hosts", [])
+        if not isinstance(hosts, list) or not all(isinstance(h, str) and h for h in hosts):
+            raise ConfigError(f"sources.{name}.allowed_hosts must be a list of host names")
+        for field in ("base_url", "registry_url"):
+            if field in src:
+                _https(src[field], f"sources.{name}.{field}")
 
     use_cases = raw.get("use_cases") or {}
     benchmarks: dict[str, Benchmark] = {}
@@ -99,6 +110,10 @@ def parse_config(raw: dict[str, Any]) -> Config:
             if key in benchmarks:
                 raise ConfigError(f"duplicate benchmark key {key!r}")
             benchmarks[key] = _parse_benchmark(key, uc_key, b, sources)
+
+    for b in benchmarks.values():
+        if b.replaced_by is not None and b.replaced_by not in benchmarks:
+            raise ConfigError(f"benchmark {b.key!r}: replaced_by {b.replaced_by!r} is not a known benchmark")
 
     for uc_key in use_cases:
         enabled = [b for b in benchmarks.values() if b.use_case == uc_key and b.enabled]
@@ -146,6 +161,26 @@ def _parse_benchmark(key: str, use_case: str, b: dict[str, Any], sources: dict) 
         raise ConfigError(f"{where}: lower_is_better requires scale 'bounded'")
     if b.get("docs_url") is not None:
         _https(b["docs_url"], f"{where}: docs_url")
+    deprecated = b.get("deprecated", False)
+    replaced_by = b.get("replaced_by")
+    if not isinstance(deprecated, bool):
+        raise ConfigError(f"{where}: deprecated must be a boolean")
+    if replaced_by is not None and not isinstance(replaced_by, str):
+        raise ConfigError(f"{where}: replaced_by must be a benchmark key")
+    export_url = export_format = artifact_version = None
+    if source == "export":
+        export_url = _https(b.get("export_url"), f"{where}: export_url")
+        allowed = (sources.get("export") or {}).get("allowed_hosts", [])
+        if urlsplit(export_url).hostname not in allowed:
+            raise ConfigError(f"{where}: export_url host is not in sources.export.allowed_hosts")
+        export_format = b.get("export_format")
+        if export_format not in EXPORT_FORMATS:
+            raise ConfigError(f"{where}: export_format must be one of {sorted(EXPORT_FORMATS)}")
+        artifact_version = b.get("artifact_version")
+        if not isinstance(artifact_version, str) or not artifact_version:
+            raise ConfigError(f"{where}: artifact_version (commit/tag/version) is required")
+    if deprecated and enabled:
+        raise ConfigError(f"{where}: deprecated benchmarks must be disabled")
     if enabled and not sources.get(source, {}).get("enabled", False):
         raise ConfigError(f"{where}: source {source!r} is not enabled")
     return Benchmark(
@@ -154,6 +189,8 @@ def _parse_benchmark(key: str, use_case: str, b: dict[str, Any], sources: dict) 
         weight=weight, scale=scale, direction=direction, min=lo, max=hi,
         require_verified=bool(b.get("require_verified", False)),
         protocol=b.get("protocol"), docs_url=b.get("docs_url"),
+        deprecated=deprecated, replaced_by=replaced_by,
+        export_url=export_url, export_format=export_format, artifact_version=artifact_version,
     )
 
 

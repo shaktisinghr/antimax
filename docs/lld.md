@@ -1,6 +1,6 @@
 # Anti-Maxing AI Leaderboard — Low-Level Design
 
-**Status:** Proposed design; implementation has not started.
+**Status:** Core pipeline implemented; one benchmark (`agentic_coding`) enabled and verified against the live CodeSOTA registry. Remaining benchmark mappings, history snapshots, and hardening are open.
 **Review date:** 2026-12-18
 
 ## 1. Summary and decisions

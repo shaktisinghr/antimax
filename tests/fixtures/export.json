@@ -1,0 +1,4 @@
+[
+  {"model_id": "model-a", "value": 81.5, "verified": true, "source_url": "https://example.com/a", "evaluation_date": "2025-02-01"},
+  {"model_id": "model-b", "value": 64.0, "verified": false}
+]
