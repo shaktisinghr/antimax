@@ -1,85 +1,117 @@
+# Benchmark aggregate configuration. See docs/lld.md.
+# Benchmarks are disabled until its source mapping (dataset ID, task, metric,
+# scale, protocol) has been verified against the upstream source. When enabling,
+# the enabled weights within each use case must sum to 1.
 system:
-  update_frequency: "bi-weekly"
-  missing_score_penalty: 0.0  # Score to apply if a model hasn't taken a benchmark
-  score_normalization: "0-100"  # All scores normalized to 0-100 scale
+  update_frequency: twice-monthly   # cron: 0 0 1,15 * *
+  missing_score_penalty: 0.0        # normalized (0-100) value applied to unreported results
+  minimum_weighted_coverage: 0.8    # required for primary-ranking eligibility
 
 sources:
   huggingface:
     enabled: true
-    api_key_env: "HF_TOKEN"
+    base_url: https://huggingface.co
+    api_key_env: HF_TOKEN           # optional; public leaderboards work without it
   codesota:
     enabled: true
-    base_url: "https://api.codesota.org"
+    registry_url: https://github.com/kwikiel/codesota.com/tree/master/registry
+    registry_repo: kwikiel/codesota.com
+    registry_path: registry
+    registry_ref: master            # resolved to a commit SHA once per run
 
+# Optional allowlisted JSON/CSV exports (never HTML). Enable the source and, per benchmark, set
+#   source: export, export_url (https, host in allowed_hosts), export_format: json|csv, artifact_version.
+#   export:
+#     enabled: true
+#     allowed_hosts: [data.example.com]
+# Benchmark fields:
+#   enabled, name, source, dataset_id, task_id, metric, weight, protocol, docs_url,
+#   require_verified, deprecated, replaced_by,
+#   score: {scale: fraction|percent|bounded, direction, min, max}
 use_cases:
   development:
-    name: "Development & Coding"
-    description: "Benchmarks focused on software development, code generation, and agentic coding"
+    name: Development & Coding
+    description: Software development, code generation, and agentic coding
     benchmarks:
       agentic_coding:
-        weight: 0.25
-        source: "huggingface"
-        dataset_id: "SWE-bench/SWE-bench_Verified"
-        metric: "pass@1"
-        description: "Software engineering task completion"
-      
+        enabled: true
+        name: SWE-bench Verified (agentic)
+        # Sole enabled benchmark in this use case, so it carries the full weight until
+        # the remaining mappings are verified and re-weighted in a reviewed change.
+        weight: 1.0
+        source: codesota
+        dataset_id: swe-bench-verified-agentic   # verified present in registry (81 verified rows)
+        metric: resolve-rate
+        require_verified: true
+        protocol: SWE-bench Verified, 500 tasks, agentic scaffolds (not raw model capability)
+        docs_url: https://www.swebench.com/
+        score: {scale: percent, direction: higher_is_better}
       terminal_use:
+        enabled: false
+        name: Spider 2.0
         weight: 0.25
-        source: "codesota"
-        dataset_id: "spider_v2"
-        metric: "exact_match"
-        description: "SQL and database query tasks"
-      
+        source: codesota
+        dataset_id: spider_v2          # not found in the reviewed registry catalog
+        metric: exact_match
+        score: {scale: fraction, direction: higher_is_better}
       tool_use:
+        enabled: false
+        name: Berkeley Function-Calling Leaderboard
         weight: 0.25
-        source: "huggingface"
-        dataset_id: "berkeley-function-calling-leaderboard/bfcl_v2"
-        metric: "accuracy"
-        description: "Function calling and tool use"
-      
+        source: huggingface
+        dataset_id: berkeley-function-calling-leaderboard/bfcl_v2   # leaderboard unverified
+        metric: accuracy
+        score: {scale: percent, direction: higher_is_better}
       long_form_context:
+        enabled: false
+        name: RULER
         weight: 0.15
-        source: "codesota"
-        dataset_id: "ruler"
-        metric: "accuracy"
-        description: "Long context understanding"
-      
+        source: codesota
+        dataset_id: "396"              # registry ID; pin task and context length first
+        metric: accuracy
+        score: {scale: percent, direction: higher_is_better}
       pushback:
+        enabled: false
+        name: Bullshit Bench
         weight: 0.10
-        source: "huggingface"
-        dataset_id: "OpenCompass/bullshit_bench"
-        metric: "accuracy"
-        description: "Resistance to false instructions"
+        source: huggingface
+        dataset_id: OpenCompass/bullshit_bench   # unverified; confirm intended benchmark
+        metric: accuracy
+        score: {scale: fraction, direction: higher_is_better}
 
   reasoning:
-    name: "Reasoning & Analysis"
-    description: "Benchmarks focused on logical reasoning and analytical capabilities"
+    name: Reasoning & Analysis
+    description: Logical reasoning and analytical capabilities
     benchmarks:
       math:
+        enabled: false
+        name: MATH
         weight: 0.33
-        source: "huggingface"
-        dataset_id: "lighteval/MATH"
-        metric: "accuracy"
-        description: "Mathematical problem solving"
-      
+        source: huggingface
+        dataset_id: lighteval/MATH       # pin variant, split, shots, and grader
+        metric: accuracy
+        score: {scale: fraction, direction: higher_is_better}
       logic:
+        enabled: false
+        name: ARC-Challenge
         weight: 0.33
-        source: "codesota"
-        dataset_id: "arc_challenge"
-        metric: "accuracy"
-        description: "Logical reasoning tasks"
-      
+        source: codesota
+        dataset_id: arc-challenge        # confirm result rows and acc vs acc_norm
+        metric: accuracy
+        score: {scale: percent, direction: higher_is_better}
       qa:
+        enabled: false
+        name: HotpotQA
         weight: 0.34
-        source: "huggingface"
-        dataset_id: "hotpotqa"
-        metric: "f1"
-        description: "Question answering with reasoning"
+        source: codesota
+        dataset_id: hotpotqa             # pin distractor/fullwiki and F1 variant
+        metric: f1
+        score: {scale: fraction, direction: higher_is_better}
 
+# Exact, reviewed alias mappings only; unknown IDs stay source-qualified.
 model_aliases:
-  # Map different API names to canonical model names
-  "gpt-4o": ["gpt-4o", "GPT-4 Omni", "GPT-4O"]
-  "gpt-4-turbo": ["gpt-4-turbo", "GPT-4 Turbo"]
-  "claude-3.5-sonnet": ["claude-3.5-sonnet", "Claude 3.5 Sonnet", "claude-3-5-sonnet"]
-  "claude-3-opus": ["claude-3-opus", "Claude 3 Opus", "claude-opus"]
-  "gemini-2.0-flash": ["gemini-2.0-flash", "Gemini 2.0 Flash", "gemini-flash"]
+  gpt-4o: ["gpt-4o", "GPT-4 Omni", "GPT-4O"]
+  gpt-4-turbo: ["gpt-4-turbo", "GPT-4 Turbo"]
+  claude-3.5-sonnet: ["claude-3.5-sonnet", "Claude 3.5 Sonnet", "claude-3-5-sonnet"]
+  claude-3-opus: ["claude-3-opus", "Claude 3 Opus", "claude-opus"]
+  gemini-2.0-flash: ["gemini-2.0-flash", "Gemini 2.0 Flash", "gemini-flash"]

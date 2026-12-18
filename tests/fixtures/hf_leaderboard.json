@@ -1,0 +1,5 @@
+[
+  {"modelId": "gpt-4o", "value": 71.2, "verified": true, "date": "2025-01-10", "source": {"url": "https://example.com/gpt-4o"}},
+  {"modelId": "gpt-4o-mini", "value": 58.4, "verified": false, "date": "2025-01-11"},
+  {"modelId": "gpt-4o-2024-08-06", "value": 70.9, "verified": true, "source": {"url": "javascript:alert(1)"}}
+]

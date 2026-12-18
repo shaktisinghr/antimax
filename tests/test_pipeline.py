@@ -1,0 +1,493 @@
+import io
+import json
+import re
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+from src import main as app
+from src import history, render, scoring, summary
+from src.config import ConfigError, load_config, parse_config
+from src.sources import codesota, export, huggingface
+from src.sources.base import Cache, RawScore, SourceError, http_get_json, http_get_text
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+def fixture(name):
+    text = (FIX / name).read_text()
+    return json.loads(text) if name.endswith(".json") else text
+
+
+BENCH = lambda **kw: {  # noqa: E731
+    "enabled": True, "source": "huggingface", "dataset_id": "x/y", "metric": "accuracy",
+    "weight": 0.5, "score": {"scale": "fraction", "direction": "higher_is_better"}, **kw,
+}
+
+
+def cfg(benchmarks=None, **system):
+    return parse_config({
+        "system": {"missing_score_penalty": 0, "minimum_weighted_coverage": 0.6, **system},
+        "sources": {"huggingface": {"enabled": True}, "codesota": {"enabled": True}},
+        "use_cases": {"uc": {"name": "UC", "benchmarks": benchmarks or {"a": BENCH(), "b": BENCH()}}},
+        "model_aliases": {"model-1": ["Model One"]},
+    })
+
+
+def raw(model, bench, value, status="verified"):
+    return RawScore("huggingface", f"{bench}:{model}", "rev", "now", model, bench, "x/y", None,
+                    "accuracy", value, "fraction", None, status, None, "https://example.com/r")
+
+
+def test_shipped_config_valid_and_enables_verified_mapping():
+    c = load_config("config.yaml")
+    b = c.enabled_benchmarks()
+    assert [x.key for x in b] == ["agentic_coding"]
+    assert b[0].require_verified and b[0].protocol and b[0].docs_url
+
+
+def test_deprecation_metadata_validated():
+    with pytest.raises(ConfigError):
+        cfg({"a": BENCH(weight=1, deprecated=True)})
+    with pytest.raises(ConfigError):
+        cfg({"a": BENCH(weight=1, enabled=False, replaced_by="nope")})
+    c = cfg({"a": BENCH(weight=1), "old": BENCH(enabled=False, deprecated=True, replaced_by="a")})
+    assert c.benchmarks["old"].replaced_by == "a"
+    with pytest.raises(ConfigError):
+        parse_config({"sources": {"codesota": {"registry_url": "http://x"}}})
+
+
+def test_weights_must_sum_to_one():
+    with pytest.raises(ConfigError):
+        cfg({"a": BENCH(weight=0.5), "b": BENCH(weight=0.4)})
+
+
+def test_disabled_benchmarks_do_not_count_toward_weights():
+    c = cfg({"a": BENCH(weight=1.0), "b": BENCH(weight=0.3, enabled=False)})
+    assert [b.key for b in c.enabled_benchmarks()] == ["a"]
+
+
+def test_alias_collision_and_lower_is_better_needs_bounds():
+    with pytest.raises(ConfigError):
+        parse_config({"model_aliases": {"a": ["x"], "b": ["x"]}})
+    with pytest.raises(ConfigError):
+        cfg({"a": BENCH(weight=1, score={"scale": "fraction", "direction": "lower_is_better"})})
+
+
+def test_normalization_rules():
+    c = cfg({"a": BENCH(weight=1, score={"scale": "bounded", "min": 0, "max": 10, "direction": "lower_is_better"})})
+    b = c.benchmarks["a"]
+    assert scoring.normalize(2, b) == 80
+    with pytest.raises(scoring.ScoringError):
+        scoring.normalize(11, b)
+    assert scoring.normalize(0.5, cfg().benchmarks["a"]) == 50
+
+
+def test_fixed_denominator_and_coverage_ordering():
+    c = cfg()
+    out = scoring.score_run(c, [
+        raw("one-hit", "a", 1.0),
+        raw("Model One", "a", 0.8), raw("model-1", "b", 0.6),
+    ])["uc"]
+    assert [r["model"] for r in out] == ["model-1", "huggingface:one-hit"]
+    assert out[0]["score"] == pytest.approx(70) and out[0]["eligible"]
+    assert out[1]["score"] == pytest.approx(50) and not out[1]["eligible"]
+    assert out[1]["missing"] == ["b"]
+
+
+def test_conflicting_duplicates_fail():
+    with pytest.raises(scoring.ScoringError):
+        scoring.score_run(cfg(), [raw("Model One", "a", 0.1), raw("model-1", "a", 0.2)])
+
+
+def test_require_verified_drops_unverified():
+    c = cfg({"a": BENCH(weight=1, require_verified=True)})
+    out = scoring.score_run(c, [raw("m", "a", 0.9, "unverified"), raw("n", "a", 0.5)])
+    assert [r["model"] for r in out["uc"]] == ["huggingface:n"]
+
+
+def test_hf_parse_validates_schema():
+    b = cfg().benchmarks["a"]
+    rows = huggingface.parse_leaderboard([{"modelId": "m", "value": 0.5, "verified": True}], b, "r", "t", "u")
+    assert rows[0].verification_status == "verified"
+    for bad in ([], {"a": 1}, [{"modelId": "m", "value": float("nan")}],
+                [{"modelId": "m", "value": 1}, {"modelId": "m", "value": 2}]):
+        with pytest.raises(SourceError):
+            huggingface.parse_leaderboard(bad, b, "r", "t", "u")
+
+
+def registry(**over):
+    r = {
+        "datasets": [{"id": "arc-challenge"}],
+        "models": [{"id": "1", "name": "Model One"}],
+        "benchmark_results": [{"id": 1, "dataset": "arc-challenge", "model": "1",
+                               "metric": "accuracy", "value": 80, "verified": True,
+                               "sourceUrl": "https://example.com/e"}],
+    }
+    r.update(over)
+    return r
+
+
+def test_codesota_parse_and_failures():
+    c = cfg({"a": BENCH(weight=1, source="codesota", dataset_id="arc-challenge")})
+    b = c.benchmarks["a"]
+    rows = codesota.parse_registry(registry(), [b], "s" * 40, "t", {"registry_repo": "o/r", "registry_path": "registry"})
+    assert rows[0].model_id == "Model One" and rows[0].verification_status == "verified"
+    assert rows[0].result_url == "https://example.com/e" and rows[0].evaluation_date is None
+    with pytest.raises(SourceError):
+        codesota.parse_registry(registry(datasets=[]), [b], "s", "t", {"registry_repo": "o/r", "registry_path": "p"})
+    with pytest.raises(SourceError):
+        codesota.parse_registry(registry(benchmark_results=[]), [b], "s", "t", {"registry_repo": "o/r", "registry_path": "p"})
+
+
+def test_http_retries_then_succeeds_and_gives_up():
+    calls = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    def flaky(req, timeout):
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(req.full_url, 429, "rl", {"Retry-After": "1"}, None)
+        return Resp(b'{"ok": 1}')
+
+    sleeps = []
+    assert http_get_json("https://e.com", sleep=sleeps.append, opener=flaky) == {"ok": 1}
+    assert len(sleeps) == 2
+
+    def forbidden(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, None)
+
+    with pytest.raises(SourceError):
+        http_get_json("https://e.com", sleep=sleeps.append, opener=forbidden)
+    with pytest.raises(SourceError):
+        http_get_json("http://e.com")
+
+
+def test_render_escapes_and_matches_json(tmp_path):
+    c = cfg()
+    scores = scoring.score_run(c, [raw("<script>alert(1)</script>", "a", 0.9), raw("<script>alert(1)</script>", "b", 0.9)])
+    meta = {"run_id": "r", "generated_at": "t", "config_hash": "h" * 64, "source_revisions": {}, "app_revision": "x"}
+    snap = render.build_snapshot(c, scores, meta)
+    render.write_site(snap, tmp_path)
+    page = (tmp_path / "index.html").read_text()
+    assert "<script>" not in page and "&lt;script&gt;" in page
+    assert json.loads((tmp_path / "data" / "latest.json").read_text()) == snap
+
+
+def test_failed_run_does_not_write_output(tmp_path):
+    cf = tmp_path / "empty.yaml"
+    cf.write_text("system: {}\n")
+    assert app.main(["--config", str(cf), "--out", str(tmp_path / "site")]) == 1
+    assert not (tmp_path / "site").exists()
+
+
+def test_run_with_fixture_data(tmp_path):
+    cf = tmp_path / "c.yaml"
+    cf.write_text(
+        "sources: {huggingface: {enabled: true}}\n"
+        "use_cases:\n  uc:\n    benchmarks:\n      a:\n        enabled: true\n        source: huggingface\n"
+        "        dataset_id: x/y\n        metric: accuracy\n        weight: 1\n"
+        "        score: {scale: fraction, direction: higher_is_better}\n")
+    snap = app.run(cf, tmp_path / "site", raws_override=([raw("m", "a", 0.5)], {"huggingface:x/y": "t"}))
+    assert snap["use_cases"]["uc"]["rows"][0]["score"] == 50
+    assert snap["meta"]["source_status"] == {"huggingface": {"status": "ok", "records": 1}}
+    assert snap["meta"]["benchmark_coverage"]["a"]["models_observed"] == 1
+    obs = snap["use_cases"]["uc"]["rows"][0]["observations"][0]
+    assert obs["normalization_rule_id"] == "fraction/higher_is_better"
+    assert obs["raw_score_ref"] == "huggingface:a:m@rev" and obs["raw_value"] == 0.5
+    assert (tmp_path / "site" / "index.html").exists()
+
+
+class Resp(io.BytesIO):
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+
+
+def test_429_fixture_honors_retry_after_and_gives_up():
+    fx = fixture("http_429.json")
+    calls, sleeps = [], []
+
+    def limited(req, timeout):
+        calls.append(1)
+        raise urllib.error.HTTPError(req.full_url, fx["status"], "rl", fx["headers"], None)
+
+    with pytest.raises(SourceError):
+        http_get_text("https://e.com", sleep=sleeps.append, opener=limited)
+    assert len(calls) == 5 and len(sleeps) == 4          # bounded attempts
+    assert all(d >= int(fx["headers"]["Retry-After"]) for d in sleeps)
+    assert sleeps[-1] <= 121                              # delay is capped
+
+
+def test_429_then_success_and_permanent_4xx_not_retried():
+    fx = fixture("http_429.json")
+    seq = [429, 200]
+    sleeps = []
+
+    def opener(req, timeout):
+        if seq.pop(0) == 429:
+            raise urllib.error.HTTPError(req.full_url, 429, "rl", fx["headers"], None)
+        return Resp(b'{"ok": 1}')
+
+    assert http_get_json("https://e.com", sleep=sleeps.append, opener=opener) == {"ok": 1}
+    assert len(sleeps) == 1 and sleeps[0] >= 7
+
+    calls = []
+
+    def gone(req, timeout):
+        calls.append(1)
+        raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, None)
+
+    with pytest.raises(SourceError):
+        http_get_json("https://e.com", sleep=lambda d: None, opener=gone)
+    assert len(calls) == 1
+
+
+def test_alias_variants_are_preserved_not_fuzzy_merged():
+    rows = fixture("hf_leaderboard.json")
+    c = cfg({"a": BENCH(weight=1)})
+    c = parse_config({**c.raw, "model_aliases": {"gpt-4o": ["GPT-4 Omni"]}})
+    raws = huggingface.parse_leaderboard(rows, c.benchmarks["a"], "r", "t", "https://huggingface.co")
+    raws = [RawScore(**{**r.__dict__, "raw_value": r.raw_value / 100}) for r in raws]
+    models = [r["model"] for r in scoring.score_run(c, raws)["uc"]]
+    assert sorted(models) == ["gpt-4o", "huggingface:gpt-4o-2024-08-06", "huggingface:gpt-4o-mini"]
+
+
+@pytest.mark.parametrize("failure", ["empty_config", "source_error"])
+def test_failed_run_preserves_last_good_output(tmp_path, monkeypatch, failure):
+    site = tmp_path / "site"
+    (site / "data").mkdir(parents=True)
+    (site / "index.html").write_text("<html>last good</html>")
+    (site / "data" / "latest.json").write_text('{"last": "good"}\n')
+    before = {p: p.read_bytes() for p in site.rglob("*") if p.is_file()}
+
+    cf = tmp_path / "c.yaml"
+    if failure == "empty_config":
+        cf.write_text("system: {}\n")
+    else:
+        cf.write_text(
+            "sources: {huggingface: {enabled: true}}\nuse_cases:\n  uc:\n    benchmarks:\n      a:\n"
+            "        enabled: true\n        source: huggingface\n        dataset_id: x/y\n"
+            "        metric: accuracy\n        weight: 1\n"
+            "        score: {scale: fraction, direction: higher_is_better}\n")
+
+        def boom(*a, **k):
+            raise SourceError("HTTP 500")
+
+        monkeypatch.setattr(app, "collect", boom)
+    assert app.main(["--config", str(cf), "--out", str(site)]) == 1
+    assert {p: p.read_bytes() for p in site.rglob("*") if p.is_file()} == before
+
+
+def test_huggingface_records_dataset_sha_and_uses_cache(tmp_path):
+    b = cfg().benchmarks["a"]
+    calls = []
+
+    def get(url, headers=None):
+        calls.append(url)
+        return fixture("hf_dataset_info.json") if url.endswith("/x/y") else fixture("hf_leaderboard.json")
+
+    cache = Cache(tmp_path / "cache")
+    rev, rows = huggingface.fetch(b, {}, "t", None, get=get, cache=cache)
+    assert rev == "0123456789abcdef0123456789abcdef01234567" and rows[0].source_revision == rev
+    assert cache.hits == []
+    cache2 = Cache(tmp_path / "cache")
+    huggingface.fetch(b, {}, "t", None, get=get, cache=cache2)
+    # The revision lookup is always live; only the leaderboard body comes from cache.
+    assert len(cache2.hits) == 1 and rev in cache2.hits[0]
+    assert sum(u.endswith("/leaderboard") for u in calls) == 1
+
+    def bad(url, headers=None):
+        return {"sha": "main"}
+
+    with pytest.raises(SourceError):
+        huggingface.fetch(b, {}, "t", None, get=bad)
+
+
+def test_cache_key_includes_revision_and_corrupt_entries_refetch(tmp_path):
+    cache = Cache(tmp_path)
+    assert cache.get_or_fetch(("s", "rev1", "f"), lambda: 1) == 1
+    assert cache.get_or_fetch(("s", "rev2", "f"), lambda: 2) == 2   # new revision, no stale hit
+    assert cache.hits == []
+    assert cache.get_or_fetch(("s", "rev1", "f"), lambda: 3) == 1
+    assert cache.hits == ["s|rev1|f"]
+    for f in tmp_path.glob("*.json"):
+        f.write_text("{not json")
+    assert cache.get_or_fetch(("s", "rev1", "f"), lambda: 4) == 4
+
+
+def test_codesota_fixture_registry_with_cache(tmp_path):
+    reg = fixture("codesota_registry.json")
+    c = cfg({"a": BENCH(weight=1, source="codesota", dataset_id="swe-bench-verified-agentic",
+                        metric="resolve-rate", require_verified=True)})
+    rows = codesota.parse_registry(reg, [c.benchmarks["a"]], "s" * 40, "t",
+                                   {"registry_repo": "o/r", "registry_path": "registry"})
+    assert {r.model_id: r.verification_status for r in rows} == {
+        "Claude Opus 4.5": "verified", "GPT-5": "unverified"}
+    assert rows[1].result_url.startswith("https://github.com/o/r/blob/")
+
+    sha = "a" * 40
+    urls = []
+
+    def get(url, **kw):
+        urls.append(url)
+        if "api.github.com" in url:
+            return {"sha": sha}
+        return reg[url.rsplit("/", 1)[1][:-5]]
+
+    cfg_cs = {"registry_repo": "o/r", "registry_path": "registry", "registry_ref": "master"}
+    cache = Cache(tmp_path)
+    codesota.fetch_registry(cfg_cs, get, cache)
+    n = len(urls)
+    codesota.fetch_registry(cfg_cs, get, Cache(tmp_path))
+    assert len(urls) == n + 1 and all("raw.githubusercontent" not in u for u in urls[n:])  # only the SHA lookup
+
+
+EXPORT_CFG = {"allowed_hosts": ["data.example.com"]}
+
+
+def export_bench(fmt, **over):
+    return parse_config({
+        "sources": {"export": {"enabled": True, **EXPORT_CFG}},
+        "use_cases": {"uc": {"benchmarks": {"a": BENCH(
+            source="export", weight=1, export_url=f"https://data.example.com/r.{fmt}",
+            export_format=fmt, artifact_version="v1.2.0", **over)}}},
+    }).benchmarks["a"]
+
+
+@pytest.mark.parametrize("fmt", ["csv", "json"])
+def test_export_adapter_parses_documented_formats(fmt):
+    b = export_bench(fmt)
+    rev, rows = export.fetch(b, EXPORT_CFG, "t", get=lambda url, accept: (FIX / f"export.{fmt}").read_text())
+    assert rev == "v1.2.0"
+    assert [(r.model_id, r.raw_value, r.verification_status) for r in rows] == [
+        ("model-a", 81.5, "verified"), ("model-b", 64.0, "unverified")]
+    assert rows[1].result_url == "https://data.example.com/r." + fmt
+
+
+def test_export_adapter_rejects_bad_input_and_hosts():
+    b = export_bench("csv")
+    for text in ("model_id\nm\n", "model_id,value\nm,nan\n", "model_id,value\nm,abc\n",
+                 "model_id,value\nm,1\nm,2\n", "model_id,value\n"):
+        with pytest.raises(SourceError):
+            export.parse_export(text, b, "t")
+    with pytest.raises(SourceError):
+        export.fetch(b, {"allowed_hosts": ["other.example.com"]}, "t", get=lambda *a, **k: "")
+    with pytest.raises(ConfigError):   # host not allowlisted
+        parse_config({"sources": {"export": {"enabled": True, "allowed_hosts": ["x.com"]}},
+                      "use_cases": {"uc": {"benchmarks": {"a": BENCH(
+                          source="export", export_url="https://evil.com/r.csv",
+                          export_format="csv", artifact_version="v1")}}}})
+    for bad in ({"export_url": "http://data.example.com/r.csv"}, {"export_format": "html"},
+                {"artifact_version": ""}):
+        with pytest.raises(ConfigError):
+            parse_config({"sources": {"export": {"enabled": True, **EXPORT_CFG}},
+                          "use_cases": {"uc": {"benchmarks": {"a": BENCH(**{
+                              "source": "export", "export_url": "https://data.example.com/r.csv",
+                              "export_format": "csv", "artifact_version": "v1", **bad})}}}})
+
+
+def run_config(path, weight_split=False, penalty=0):
+    path.write_text(
+        f"system: {{missing_score_penalty: {penalty}}}\n"
+        "sources: {huggingface: {enabled: true}}\nuse_cases:\n  uc:\n    name: UC\n    benchmarks:\n      a:\n"
+        "        enabled: true\n        source: huggingface\n        dataset_id: x/y\n"
+        "        metric: accuracy\n        weight: 1\n        name: <b>A</b>\n"
+        "        score: {scale: fraction, direction: higher_is_better}\n")
+    return path
+
+
+def do_run(tmp_path, name, value, penalty=0, run_id=None):
+    out = tmp_path / name
+    cf = run_config(tmp_path / f"{name}.yaml", penalty=penalty)
+    hist = tmp_path / "hist"
+    snap = app.run(cf, out, raws_override=([raw("m", "a", value)], {"huggingface:x/y": "t"}),
+                   history_dir=hist, summary_path=tmp_path / f"{name}.md")
+    for f in (out / "data" / "history").glob("*.json"):   # what the workflow persists
+        hist.mkdir(exist_ok=True)
+        (hist / f.name).write_text(f.read_text())
+    return snap, out
+
+
+def test_history_records_version_break_only_when_definitions_change(tmp_path, monkeypatch):
+    ids = iter(["20260101T000000Z", "20260115T000000Z", "20260201T000000Z"])
+
+    class FakeNow:
+        @staticmethod
+        def now(tz):
+            from datetime import datetime
+            return datetime.strptime(next(ids), "%Y%m%dT%H%M%SZ").replace(tzinfo=tz)
+
+    monkeypatch.setattr(app, "datetime", FakeNow)
+    first, _ = do_run(tmp_path, "r1", 0.5)
+    assert first["history"]["runs"][0]["changes"] == ["initial release"] and first["history"]["epoch"] == 1
+    second, _ = do_run(tmp_path, "r2", 0.6)                 # new scores only: still comparable
+    assert second["history"]["epoch"] == 1 and not second["history"]["runs"][-1]["version_break"]
+    third, out = do_run(tmp_path, "r3", 0.6, penalty=10)    # penalty changed: version break
+    run = third["history"]["runs"][-1]
+    assert run["version_break"] and third["history"]["epoch"] == 2
+    assert any("missing_score_penalty" in c for c in run["changes"])
+    assert [r["run_id"] for r in third["history"]["runs"]] == sorted(r["run_id"] for r in third["history"]["runs"])
+    assert len(list((out / "data" / "history").glob("*.json"))) == 3     # prior records carried forward
+    page = (out / "index.html").read_text()
+    assert "version break" in page and "<b>A</b>" not in page and "&lt;b&gt;A&lt;/b&gt;" in page
+    assert "Methodology" in page and "transform:" in page and "Change log" in page
+
+
+def test_history_fails_closed_on_corrupt_or_duplicate_records(tmp_path):
+    (tmp_path / "20260101T000000Z.json").write_text("{not json")
+    with pytest.raises(history.HistoryError):
+        history.load(tmp_path)
+    (tmp_path / "20260101T000000Z.json").write_text('{"run_id": "other", "epoch": 1}')
+    with pytest.raises(history.HistoryError):
+        history.load(tmp_path)
+    c = cfg()
+    rec = history.build_record(c, {}, {"run_id": "r1", "generated_at": "t"}, [])
+    with pytest.raises(history.HistoryError):
+        history.build_record(c, {}, {"run_id": "r1", "generated_at": "t"}, [rec])
+
+
+def test_alias_and_benchmark_changes_are_version_breaks():
+    a, b = cfg({"a": BENCH(weight=1)}), cfg({"a": BENCH(weight=1), "b": BENCH(weight=0.5, enabled=False)})
+    assert history.diff(history.definitions(a), history.definitions(b)) == []   # disabled adds nothing
+    c = cfg({"a": BENCH(weight=0.5), "b": BENCH(weight=0.5)})
+    reasons = history.diff(history.definitions(a), history.definitions(c))
+    assert "benchmark added: b" in reasons and any("weight changed" in r for r in reasons)
+    d = parse_config({**a.raw, "model_aliases": {"model-1": ["Model One", "M1"]}})
+    assert any("aliases changed" in r for r in history.diff(history.definitions(a), history.definitions(d)))
+
+
+def test_summary_lists_changed_scores_and_degraded_sources(tmp_path):
+    snap, _ = do_run(tmp_path, "s1", 0.5)
+    prior = {"scores": {"uc": {"huggingface:m": {"score": 40.0, "eligible": True}, "gone|x": {"score": 10.0, "eligible": True}}}}
+    snap["meta"]["source_status"] = {"huggingface": {"status": "no_data", "records": 0}}
+    snap["meta"]["cache_hits"] = ["k"]
+    text = summary.build_summary(snap, prior)
+    assert "40.00 → 50.00" in text and "removed" in text and "gone\\|x" in text
+    assert "huggingface: no\\_data" in text and "served from cache" in text
+    assert "no score changes" in summary.build_summary(snap, {"scores": {"uc": {"huggingface:m": {"score": 50.0}}}}).lower()
+    fail = summary.failure_summary(SourceError("boom | <img>\nHTTP 500"))
+    assert "failed" in fail and "<img>" not in fail and "\n\n**Error:** boom" in fail
+
+
+def test_failed_run_writes_failure_summary(tmp_path):
+    cf = tmp_path / "empty.yaml"
+    cf.write_text("system: {}\n")
+    md = tmp_path / "summary.md"
+    assert app.main(["--config", str(cf), "--out", str(tmp_path / "site"), "--summary", str(md)]) == 1
+    assert "refresh failed" in md.read_text().lower()
+
+
+def test_workflow_actions_and_requirements_are_pinned():
+    root = Path(__file__).parent.parent
+    for wf in (root / ".github" / "workflows").glob("*.yml"):
+        uses = re.findall(r"uses:\s*(\S+)(.*)", wf.read_text())
+        assert uses
+        for ref, rest in uses:
+            assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), ref
+            assert re.search(r"#\s*v\d", rest), f"{ref} needs a version comment"
+    for line in (root / "requirements.txt").read_text().split():
+        assert re.fullmatch(r"[\w.-]+==[\w.]+", line), line

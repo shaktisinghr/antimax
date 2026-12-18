@@ -1,0 +1,11 @@
+{
+  "datasets": [{"id": "swe-bench-verified-agentic", "name": "SWE-bench Verified", "metrics": ["resolve-rate"]}],
+  "models": [
+    {"id": "claude-opus-45", "name": "Claude Opus 4.5", "vendor": "anthropic"},
+    {"id": "gpt-5", "name": "GPT-5", "vendor": "openai"}
+  ],
+  "benchmark_results": [
+    {"id": 14441, "model": "claude-opus-45", "dataset": "swe-bench-verified-agentic", "metric": "resolve-rate", "value": 80.9, "source": "editorial", "sourceUrl": "https://example.com/swe", "accessDate": "2026-04-08T22:00:00.000Z", "verified": true, "paper": null, "notes": null},
+    {"id": 14442, "model": "gpt-5", "dataset": "swe-bench-verified-agentic", "metric": "resolve-rate", "value": 74.9, "source": "editorial", "sourceUrl": null, "accessDate": null, "verified": false, "paper": null, "notes": null}
+  ]
+}
