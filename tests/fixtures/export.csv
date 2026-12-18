@@ -1,0 +1,3 @@
+model_id,value,verified,source_url,evaluation_date
+model-a,81.5,true,https://example.com/a,2025-02-01
+model-b,64.0,false,,2025-02-02

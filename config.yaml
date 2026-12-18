@@ -1,5 +1,5 @@
 # Benchmark aggregate configuration. See docs/lld.md.
-# Every benchmark is disabled until its source mapping (dataset ID, task, metric,
+# Benchmarks are disabled until its source mapping (dataset ID, task, metric,
 # scale, protocol) has been verified against the upstream source. When enabling,
 # the enabled weights within each use case must sum to 1.
 system:
@@ -14,25 +14,37 @@ sources:
     api_key_env: HF_TOKEN           # optional; public leaderboards work without it
   codesota:
     enabled: true
+    registry_url: https://github.com/kwikiel/codesota.com/tree/master/registry
     registry_repo: kwikiel/codesota.com
     registry_path: registry
-    registry_ref: main              # resolved to a commit SHA once per run
+    registry_ref: master            # resolved to a commit SHA once per run
 
+# Optional allowlisted JSON/CSV exports (never HTML). Enable the source and, per benchmark, set
+#   source: export, export_url (https, host in allowed_hosts), export_format: json|csv, artifact_version.
+#   export:
+#     enabled: true
+#     allowed_hosts: [data.example.com]
 # Benchmark fields:
 #   enabled, name, source, dataset_id, task_id, metric, weight, protocol, docs_url,
-#   require_verified, score: {scale: fraction|percent|bounded, direction, min, max}
+#   require_verified, deprecated, replaced_by,
+#   score: {scale: fraction|percent|bounded, direction, min, max}
 use_cases:
   development:
     name: Development & Coding
     description: Software development, code generation, and agentic coding
     benchmarks:
       agentic_coding:
-        enabled: false
-        name: SWE-bench Verified
-        weight: 0.25
-        source: huggingface
-        dataset_id: SWE-bench/SWE-bench_Verified   # evaluation input, not a score feed
-        metric: pass@1                              # prefer official leaderboards.json export
+        enabled: true
+        name: SWE-bench Verified (agentic)
+        # Sole enabled benchmark in this use case, so it carries the full weight until
+        # the remaining mappings are verified and re-weighted in a reviewed change.
+        weight: 1.0
+        source: codesota
+        dataset_id: swe-bench-verified-agentic   # verified present in registry (81 verified rows)
+        metric: resolve-rate
+        require_verified: true
+        protocol: SWE-bench Verified, 500 tasks, agentic scaffolds (not raw model capability)
+        docs_url: https://www.swebench.com/
         score: {scale: percent, direction: higher_is_better}
       terminal_use:
         enabled: false

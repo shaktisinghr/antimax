@@ -7,11 +7,12 @@ list of entries with `modelId` and numeric `value`, and optionally `verified`,
 from __future__ import annotations
 
 import math
+import re
 import urllib.parse
 from typing import Any, Callable
 
 from ..config import Benchmark
-from .base import RawScore, SourceError, http_get_json
+from .base import Cache, RawScore, SourceError, http_get_json
 
 
 def parse_leaderboard(
@@ -53,13 +54,27 @@ def parse_leaderboard(
     return out
 
 
+def resolve_revision(
+    bench: Benchmark, base: str, headers: dict | None, get: Callable[..., Any]
+) -> str:
+    """Dataset repo commit SHA from the Hub, recorded as the source revision."""
+    path = urllib.parse.quote(bench.dataset_id, safe="/")
+    info = get(f"{base}/api/datasets/{path}", headers=headers)
+    sha = info.get("sha") if isinstance(info, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise SourceError(f"{bench.key}: could not resolve dataset revision for {bench.dataset_id}")
+    return sha
+
+
 def fetch(
     bench: Benchmark, source_cfg: dict[str, Any], fetched_at: str, token: str | None,
-    get: Callable[..., Any] = http_get_json,
+    get: Callable[..., Any] = http_get_json, cache: Cache | None = None,
 ) -> tuple[str, list[RawScore]]:
     base = source_cfg.get("base_url", "https://huggingface.co").rstrip("/")
     path = urllib.parse.quote(bench.dataset_id, safe="/")
     headers = {"Authorization": f"Bearer {token}"} if token else None
-    payload = get(f"{base}/api/datasets/{path}/leaderboard", headers=headers)
-    # The API exposes no revision; the fetch time identifies the observation.
-    return fetched_at, parse_leaderboard(payload, bench, fetched_at, fetched_at, base)
+    revision = resolve_revision(bench, base, headers, get)
+    fetch_board = lambda: get(f"{base}/api/datasets/{path}/leaderboard", headers=headers)  # noqa: E731
+    parts = ("huggingface", bench.dataset_id, revision, bench.task_id or "")
+    payload = cache.get_or_fetch(parts, fetch_board) if cache else fetch_board()
+    return revision, parse_leaderboard(payload, bench, revision, fetched_at, base)
