@@ -1,6 +1,6 @@
 # Anti-Maxing AI Leaderboard — Low-Level Design
 
-**Status:** Proposed design; implementation has not started.  
+**Status:** Proposed design; implementation has not started.
 **Review date:** 2026-12-18
 
 ## 1. Summary and decisions
