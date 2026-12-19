@@ -16,6 +16,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     outputs:
       run_id: ${{ steps.refresh.outputs.run_id }}
     steps:
@@ -33,6 +37,8 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python -m src.main --out build/site --history-dir docs/data/history
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+        with:
+          enablement: true
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: build/site
