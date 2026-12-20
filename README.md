@@ -1,0 +1,26 @@
+# Anti-Maxing AI Leaderboard
+A reproducible, static leaderboard for comparing AI models across anti-maxing benchmarks.
+**Published scoreboard:** https://shaktisinghr.github.io/antimax/
+## Features
+- Ranks models by use case with normalized 0-100 benchmark scores.
+- Uses fixed, documented benchmark weights and marks rows without enough weighted coverage as ineligible.
+- Applies model aliases to merge known name variants without fuzzy matching.
+- Supports Hugging Face leaderboard data, CodeSOTA registry data, and allowlisted JSON/CSV exports.
+- Keeps source revisions, verification status, result links, and benchmark metadata visible with each result.
+- Publishes machine-readable snapshots at `data/latest.json` and date-stamped history records at `data/history/`.
+- Detects methodology or configuration changes and separates them into new comparability epochs so historical trends remain trustworthy.
+- Refreshes twice monthly and on manual workflow dispatch with GitHub Actions, while preserving the last successful GitHub Pages deployment if a run fails.
+## Configuration
+Benchmarks, use cases, weights, score scales, source mappings, and model aliases are defined in [`config.yaml`](config.yaml). Disabled benchmark mappings must be reviewed and verified before they are enabled.
+## Local development
+Create a project-local virtual environment, install dependencies, and run the test suite:
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pytest -q
+```
+Build the static site locally:
+```bash
+python -m src.main --out build/site --history-dir docs/data/history
+```
