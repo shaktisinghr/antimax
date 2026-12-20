@@ -32,11 +32,11 @@ def _index(rows: Any, name: str) -> dict[str, dict]:
 def resolve_revision(
     cfg: dict[str, Any], get: Callable[..., Any] = http_get_json, token: str | None = None
 ) -> str:
-    headers = {"Authorization": "Bearer " + token} if token else None
-    data = get(
-        f"https://api.github.com/repos/{cfg['registry_repo']}/commits/{cfg['registry_ref']}",
-        headers=headers,
-    )
+    url = f"https://api.github.com/repos/{cfg['registry_repo']}/commits/{cfg['registry_ref']}"
+    if token:
+        data = get(url, headers={"Authorization": "Bearer " + token})
+    else:
+        data = get(url)
     sha = data.get("sha") if isinstance(data, dict) else None
     if not isinstance(sha, str) or len(sha) != 40:
         raise SourceError("could not resolve CodeSOTA registry commit SHA")

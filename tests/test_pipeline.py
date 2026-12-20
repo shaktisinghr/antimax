@@ -141,6 +141,20 @@ def test_codesota_parse_and_failures():
         codesota.parse_registry(registry(benchmark_results=[]), [b], "s", "t", {"registry_repo": "o/r", "registry_path": "p"})
 
 
+def test_codesota_revision_lookup_supports_optional_auth():
+    cfg_cs = {"registry_repo": "o/r", "registry_ref": "master"}
+    sha = "a" * 40
+    assert codesota.resolve_revision(cfg_cs, lambda url: {"sha": sha}) == sha
+    calls = []
+
+    def authenticated_get(url, headers):
+        calls.append(headers)
+        return {"sha": sha}
+
+    assert codesota.resolve_revision(cfg_cs, authenticated_get, token="test-token") == sha
+    assert calls == [{"Authorization": "Bearer " + "test-token"}]
+
+
 def test_http_retries_then_succeeds_and_gives_up():
     calls = []
 
