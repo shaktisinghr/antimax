@@ -335,14 +335,15 @@ def test_codesota_fixture_registry_with_cache(tmp_path):
     def get(url, **kw):
         urls.append(url)
         if "api.github.com" in url:
+            assert kw.get("headers") == {"Authorization": "Bearer " + "test-token"}
             return {"sha": sha}
         return reg[url.rsplit("/", 1)[1][:-5]]
 
     cfg_cs = {"registry_repo": "o/r", "registry_path": "registry", "registry_ref": "master"}
     cache = Cache(tmp_path)
-    codesota.fetch_registry(cfg_cs, get, cache)
+    codesota.fetch_registry(cfg_cs, get, cache, token="test-token")
     n = len(urls)
-    codesota.fetch_registry(cfg_cs, get, Cache(tmp_path))
+    codesota.fetch_registry(cfg_cs, get, Cache(tmp_path), token="test-token")
     assert len(urls) == n + 1 and all("raw.githubusercontent" not in u for u in urls[n:])  # only the SHA lookup
 
 

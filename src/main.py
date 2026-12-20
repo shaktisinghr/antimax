@@ -23,7 +23,9 @@ def collect(cfg: Config, fetched_at: str, cache: Cache | None = None) -> tuple[l
     cs_benches = [b for b in enabled if b.source == "codesota"]
     if cs_benches:
         cs_cfg = cfg.sources["codesota"]
-        sha, registry = codesota.fetch_registry(cs_cfg, cache=cache)
+        sha, registry = codesota.fetch_registry(
+            cs_cfg, cache=cache, token=os.environ.get("GITHUB_TOKEN") or None
+        )
         revisions["codesota"] = sha
         raws += codesota.parse_registry(registry, cs_benches, sha, fetched_at, cs_cfg)
 

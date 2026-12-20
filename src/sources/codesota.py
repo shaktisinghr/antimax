@@ -29,8 +29,14 @@ def _index(rows: Any, name: str) -> dict[str, dict]:
     return index
 
 
-def resolve_revision(cfg: dict[str, Any], get: Callable[..., Any] = http_get_json) -> str:
-    data = get(f"https://api.github.com/repos/{cfg['registry_repo']}/commits/{cfg['registry_ref']}")
+def resolve_revision(
+    cfg: dict[str, Any], get: Callable[..., Any] = http_get_json, token: str | None = None
+) -> str:
+    headers = {"Authorization": "Bearer " + token} if token else None
+    data = get(
+        f"https://api.github.com/repos/{cfg['registry_repo']}/commits/{cfg['registry_ref']}",
+        headers=headers,
+    )
     sha = data.get("sha") if isinstance(data, dict) else None
     if not isinstance(sha, str) or len(sha) != 40:
         raise SourceError("could not resolve CodeSOTA registry commit SHA")
@@ -38,9 +44,10 @@ def resolve_revision(cfg: dict[str, Any], get: Callable[..., Any] = http_get_jso
 
 
 def fetch_registry(
-    cfg: dict[str, Any], get: Callable[..., Any] = http_get_json, cache: Cache | None = None
+    cfg: dict[str, Any], get: Callable[..., Any] = http_get_json, cache: Cache | None = None,
+    token: str | None = None,
 ) -> tuple[str, dict]:
-    sha = resolve_revision(cfg, get)
+    sha = resolve_revision(cfg, get, token)
     base = f"https://raw.githubusercontent.com/{cfg['registry_repo']}/{sha}/{cfg['registry_path']}"
 
     def load(name: str) -> Any:
