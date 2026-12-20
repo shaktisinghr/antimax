@@ -5,6 +5,7 @@ import urllib.error
 from pathlib import Path
 
 import pytest
+import yaml
 
 from src import main as app
 from src import history, render, scoring, summary
@@ -506,3 +507,19 @@ def test_workflow_actions_and_requirements_are_pinned():
             assert re.search(r"#\s*v\d", rest), f"{ref} needs a version comment"
     for line in (root / "requirements.txt").read_text().split():
         assert re.fullmatch(r"[\w.-]+==[\w.]+", line), line
+
+
+def test_pages_workflow_publishes_default_branch_pushes_without_history_loop():
+    root = Path(__file__).parent.parent
+    workflow = yaml.load((root / ".github" / "workflows" / "refresh.yml").read_text(),
+                         Loader=yaml.BaseLoader)
+    assert workflow["on"]["push"]["paths-ignore"] == ["docs/data/history/**"]
+    assert "schedule" in workflow["on"] and "workflow_dispatch" in workflow["on"]
+    default_branch = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+    assert workflow["jobs"]["build"]["if"] == f"github.event_name != 'push' || {default_branch}"
+    assert workflow["jobs"]["deploy"]["if"] == default_branch
+    build_steps = workflow["jobs"]["build"]["steps"]
+    artifact = next(step for step in build_steps if step.get("uses", "").startswith("actions/upload-pages-artifact@"))
+    assert artifact["with"]["path"] == "build/site"
+    assert any(step.get("uses", "").startswith("actions/deploy-pages@")
+               for step in workflow["jobs"]["deploy"]["steps"])
