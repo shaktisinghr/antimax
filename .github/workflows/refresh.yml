@@ -27,15 +27,19 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt
-      - run: python -m pytest -q
+      - name: Set up virtual environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+      - name: Run tests
+        run: .venv/bin/python -m pytest -q
       # Appends changed scores and failed/degraded sources to $GITHUB_STEP_SUMMARY (also on failure).
       - name: Fetch, score, and render
         id: refresh
         env:
           GITHUB_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python -m src.main --out build/site --history-dir docs/data/history
+        run: .venv/bin/python -m src.main --out build/site --history-dir docs/data/history
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
         with:
           enablement: true
