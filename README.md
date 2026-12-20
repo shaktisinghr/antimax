@@ -9,7 +9,9 @@ A reproducible, static leaderboard for comparing AI models across anti-maxing be
 - Keeps source revisions, verification status, result links, and benchmark metadata visible with each result.
 - Publishes machine-readable snapshots at `data/latest.json` and date-stamped history records at `data/history/`.
 - Detects methodology or configuration changes and separates them into new comparability epochs so historical trends remain trustworthy.
-- Refreshes twice monthly and on manual workflow dispatch with GitHub Actions, while preserving the last successful GitHub Pages deployment if a run fails.
+- Refreshes on default-branch pushes, twice monthly, and on manual workflow dispatch with GitHub Actions, while preserving the last successful GitHub Pages deployment if a run fails.
+## GitHub Pages setup
+In the repository's **Settings → Pages**, select **GitHub Actions** as the build and deployment source. A default-branch push triggers the first deployment; alternatively, run **Refresh leaderboard** from the Actions tab on the default branch. The scoreboard becomes available after the build and deploy jobs succeed. History-only commits do not trigger another refresh.
 ## Configuration
 Benchmarks, use cases, weights, score scales, source mappings, and model aliases are defined in [`config.yaml`](config.yaml). Disabled benchmark mappings must be reviewed and verified before they are enabled.
 ## Local development
