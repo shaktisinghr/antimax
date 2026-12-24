@@ -1,6 +1,6 @@
 # Anti-Maxing AI Leaderboard — Low-Level Design
 
-**Status:** Core pipeline implemented; one benchmark (`agentic_coding`) enabled and verified against the live CodeSOTA registry. Remaining benchmark mappings, history snapshots, and hardening are open.
+**Status:** Core pipeline implemented. Three benchmarks are enabled, each in its own use case: `agentic_coding` (CodeSOTA), `vectara_hhem` (Vectara HHEM via the `hf_results` adapter) and `bullshit_bench` (BullshitBench via the `github` adapter). All three were verified against live sources. Remaining benchmark mappings and hardening are open.
 **Review date:** 2026-12-18
 
 ## 1. Summary and decisions
@@ -68,6 +68,19 @@ The existing `https://api.codesota.org` base URL is not the documented host. The
 
 The registry catalog helps identify, but does not by itself prove usable result coverage for, the configured CodeSOTA benchmarks. The reviewed catalog includes RULER (`396`), BFCL (`77`), and ARC-Challenge (`arc-challenge`); it contains HotpotQA (`hotpotqa`) and multiple MATH entries as well. The catalog includes dataset metadata, but whether a matching result record exists and is comparable must be checked in `benchmark_results.json`. `spider_v2` and Bullshit Bench were not found by name in the reviewed catalog. Registry entries can have different evidence/trust tiers, and the registry README notes that vendor self-reported results are retained; do not label every row "verified".
 
+### Hallucination sources
+
+- **Vectara Hallucination Leaderboard (HHEM).** The [repository](https://github.com/vectara/hallucination-leaderboard) (Apache-2.0) publishes only a README table. Per-model results are in the Hugging Face dataset [`vectara/results`](https://huggingface.co/datasets/vectara/results) as `<org>/<model>/results_<timestamp>.json`. The `hf_results` adapter:
+  - resolves the dataset SHA once per run;
+  - picks the newest results file for each model directory;
+  - reads `results.factual_consistency_rate.factual_consistency_rate` (percent).
+
+  Answer rate is not factored in.
+- **BullshitBench.** [petergpt/bullshit-benchmark](https://github.com/petergpt/bullshit-benchmark) (MIT) publishes `data/latest/leaderboard.csv`. The `github` adapter resolves `ref` to a commit SHA and reads the file from `raw.githubusercontent.com` at that SHA. It maps `model` and `avg_score` (0–2, higher means more pushback on nonsensical premises).
+- Rejected: `lechmazur/confabulations`, which is stale and has no license. CodeSOTA's hallucination coverage (a few SimpleQA rows) was too sparse to use.
+
+Both adapters mark rows `verified` because the maintainer runs every evaluation; there are no community submissions.
+
 ### Existing benchmark mapping disposition
 
 | Existing config entry | Review finding | Required action before enabling |
@@ -76,7 +89,7 @@ The registry catalog helps identify, but does not by itself prove usable result 
 | CodeSOTA `spider_v2`, `exact_match` | Configured ID was not found in the reviewed public registry catalog. Spider 2.0 has Lite, Snow, and DBT variants; task setup is not generic SQL exact match. | Use the [official Spider 2 project](https://github.com/xlang-ai/Spider2) only if a documented, structured score source is available. Pin variant and evaluation revision; otherwise disable. |
 | Hugging Face `berkeley-function-calling-leaderboard/bfcl_v2`, `accuracy` | Hub leaderboard existence, task, and metric were not established. BFCL has versioned categories and some executable tasks require API credentials. | Check the [Berkeley leaderboard](https://gorilla.cs.berkeley.edu/leaderboard.html#leaderboard) and [official evaluation harness](https://github.com/gorilla-llm/gorilla/tree/main/berkeley-function-call-leaderboard). Pin version/category and use a structured feed; otherwise disable. |
 | CodeSOTA `ruler`, `accuracy` | Registry catalog contains RULER as `396`; that is not proof of compatible result rows. Scores depend on task mixture and context length. | Check [NVIDIA RULER](https://github.com/NVIDIA/RULER); pin benchmark version, task(s), context length(s), and aggregation rule. Do not flatten unlike context lengths into one unspecified score. |
-| Hugging Face `OpenCompass/bullshit_bench`, `accuracy` | An applicable official Hub leaderboard and the stated metric were not established. A possible similarly named alternative is [BullshitBench](https://github.com/petergpt/bullshit-benchmark), which is not an interchangeable source. | Confirm the intended benchmark. If substituting BullshitBench, explicitly approve it and use its versioned [CSV/manifest](https://github.com/petergpt/bullshit-benchmark/tree/main/data), preserving its judge-panel metrics; do not call those generic accuracy. |
+| Hugging Face `OpenCompass/bullshit_bench`, `accuracy` | An applicable official Hub leaderboard and the stated metric were not established. | **Resolved:** replaced by [BullshitBench](https://github.com/petergpt/bullshit-benchmark) (`bullshit_bench`, `pushback` use case). The `github` adapter reads `data/latest/leaderboard.csv` at a resolved commit SHA and keeps the judge-panel `avg_score` (0–2) metric, not generic accuracy. |
 | Hugging Face `lighteval/MATH`, `accuracy` | A dataset ID alone does not establish a Hub benchmark leaderboard. The Open LLM Leaderboard's MATH result is specifically level-5, four-shot exact match; other MATH variants are different. | Pin the intended MATH variant, split, shots, and grader. If using the Open LLM Leaderboard data, validate current refresh availability and preserve its exact protocol; do not call it generic accuracy. |
 | CodeSOTA `arc_challenge`, `accuracy` | Catalog key is `arc-challenge`, not `arc_challenge`; catalog presence alone does not establish result coverage. Published ARC-Challenge protocols distinguish `acc` and `acc_norm`. | Map to the stable source ID and validate actual result records and whether the score is normalized accuracy. If using archived Open LLM Leaderboard data, label the 25-shot `acc_norm` protocol and the archive status. |
 | Hugging Face `hotpotqa`, `f1` | The ID is underspecified and a benchmark leaderboard has not been established. CodeSOTA has a `hotpotqa` catalog entry with F1 metadata. | Prefer registry rows only if compatible results and sources exist. Pin distractor/fullwiki, split, answer F1 vs. joint/supporting-fact F1, and retrieval setup. |
@@ -88,7 +101,7 @@ This table is a review of the current proposal, not a declaration that these ben
 Keep the first implementation as a small Python batch program with four boundaries:
 
 1. **Configuration and validation** — load `config.yaml`; reject invalid weights, unknown source names, missing task/metric/scale metadata, duplicate benchmark keys, and unapproved source URLs.
-2. **Source adapters** — adapters for Hugging Face, the CodeSOTA registry, and explicitly allowlisted structured benchmark JSON/CSV exports. Adapters return the same raw observation shape and retain source-specific metadata. Each benchmark may use only its configured adapter.
+2. **Source adapters** — adapters for Hugging Face, the CodeSOTA registry, Hugging Face per-model results datasets (`hf_results`), commit-pinned GitHub repository files (`github`), and explicitly allowlisted structured benchmark JSON/CSV exports. Adapters return the same raw observation shape and retain source-specific metadata. Each benchmark may use only its configured adapter.
 3. **Scoring** — canonicalize model IDs, normalize only using explicit benchmark metadata, compute category scores/coverage, and sort deterministically.
 4. **Publishing** — render a static site and JSON snapshot from the same validated run; never recompute scores in the browser.
 
@@ -233,6 +246,8 @@ Generate a static `docs/` site containing:
 - Optional date-stamped history snapshots for trend charts. Do not imply time-series comparability across a benchmark/protocol version change; mark a break in the chart and retain the prior data.
 
 Render all remote model names and metadata as escaped text, not raw HTML. Only use controlled, validated `https` source links. Keep tokens and private request data out of output and logs.
+
+The page is self-contained: inline CSS and JS from `src/site_assets.py`, with no external fonts, scripts, or CDNs. It includes light/dark themes, use-case tabs, podium rings, top-10 bars, a score histogram, searchable and sortable tables, and an SVG history trend. Without JavaScript, every board stays visible and readable. Motion respects `prefers-reduced-motion`.
 
 ## 10. GitHub Actions and GitHub Pages
 

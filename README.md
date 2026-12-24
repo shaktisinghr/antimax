@@ -5,7 +5,9 @@ A reproducible, static leaderboard for comparing AI models across anti-maxing be
 - Ranks models by use case with normalized 0-100 benchmark scores.
 - Uses fixed, documented benchmark weights and marks rows without enough weighted coverage as ineligible.
 - Applies model aliases to merge known name variants without fuzzy matching.
-- Supports Hugging Face leaderboard data, CodeSOTA registry data, and allowlisted JSON/CSV exports.
+- Supports Hugging Face leaderboard data, CodeSOTA registry data, Hugging Face per-model results datasets, commit-pinned GitHub CSV/JSON files, and allowlisted JSON/CSV exports.
+- Ships three use cases: **Development & Coding** (CodeSOTA), **Hallucination Resistance** ([Vectara HHEM leaderboard](https://github.com/vectara/hallucination-leaderboard), factual consistency rate) and **Pushback on Nonsense** ([BullshitBench](https://github.com/petergpt/bullshit-benchmark), average judge score on a 0–2 scale).
+- Renders a self-contained, responsive page with light/dark themes, use-case tabs, podium and bar charts, score distributions, searchable and sortable tables, and a history trend chart. It uses no external scripts, fonts, or CDNs and works without JavaScript.
 - Keeps source revisions, verification status, result links, and benchmark metadata visible with each result.
 - Publishes machine-readable snapshots at `data/latest.json` and date-stamped history records at `data/history/`.
 - Detects methodology or configuration changes and separates them into new comparability epochs so historical trends remain trustworthy.

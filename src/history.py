@@ -20,6 +20,7 @@ from .scoring import METHOD_VERSION
 BENCH_FIELDS = (
     "enabled", "source", "dataset_id", "task_id", "metric", "weight", "scale", "direction",
     "min", "max", "protocol", "require_verified", "deprecated", "replaced_by",
+    "repo", "path", "model_field", "value_field",
 )
 
 

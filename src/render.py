@@ -6,10 +6,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import history, scoring
+from . import history, scoring, site_assets
 from .config import Config
 
-STYLE = "body{font-family:sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.3rem .5rem;text-align:left}.low{color:#777}"
 
 
 def _e(value: Any) -> str:
@@ -60,61 +59,282 @@ def build_snapshot(
             } for b in cfg.enabled_benchmarks()
         },
         "use_cases": {
-            k: {"name": cfg.use_cases[k].get("name", k), "rows": rows} for k, rows in scores.items()
+            k: {"name": cfg.use_cases[k].get("name", k),
+                "description": cfg.use_cases[k].get("description", ""), "rows": rows} for k, rows in scores.items()
         },
     }
 
 
+PALETTE = ("#6d5dfc", "#00b3a4", "#f59e0b", "#ec4899", "#3b82f6", "#10b981")
+SOURCE_LABELS = {
+    "codesota": "CodeSOTA", "huggingface": "Hugging Face", "hf_results": "Hugging Face",
+    "github": "GitHub", "export": "Export",
+}
+MEDALS = ("&#129351;", "&#129352;", "&#129353;")
+SEARCH_ICON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
+               '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>')
+THEME_ICON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
+              '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
+FAVICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' "
+           "height='32' rx='8' fill='%236d5dfc'/%3E%3Cpath d='M8 22l5-8 4 5 3-4 4 7' stroke='white' stroke-width='2.5' "
+           "fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+
+
+def display_name(model: str) -> str:
+    """Model ID without the source qualifier added for unaliased IDs (full ID stays in the title)."""
+    prefix, sep, rest = model.partition(":")
+    name = rest if sep and prefix in SOURCE_LABELS and rest else model
+    base, at, variant = name.partition("@reasoning=")
+    return f"{base} · {variant} reasoning" if at and variant else name
+
+
+def short_name(model: str) -> str:
+    """Compact label for podium and bar charts: display name without the org prefix."""
+    name = display_name(model)
+    return name.split("/", 1)[1] if "/" in name.split(" ", 1)[0] else name
+
+
+def _row_source(row: dict[str, Any]) -> str:
+    sources = sorted({o["source"] for o in row["observations"]})
+    return ", ".join(SOURCE_LABELS.get(s, s) for s in sources)
+
+
+def _ring(score: float, color: str) -> str:
+    offset = 264 * (1 - max(0.0, min(score, 100.0)) / 100)
+    return (f'<svg class="ring" viewBox="0 0 100 100" style="--c:{color}" aria-hidden="true">'
+            '<circle class="track" cx="50" cy="50" r="42"/>'
+            f'<circle class="val" cx="50" cy="50" r="42" stroke-dasharray="264" style="stroke-dashoffset:{offset:.1f}"/>'
+            f'<text x="50" y="50">{score:.1f}</text></svg>')
+
+
+def _podium(rows: list[dict[str, Any]], color: str) -> str:
+    top = [r for r in rows if r["eligible"]][:3]
+    if not top:
+        return ""
+    cards = "".join(
+        f'<div class="card pod" title="{_e(r["model"])}">{_ring(r["score"], color)}'
+        f'<div><div class="name" title="{_e(r["model"])}">{_e(short_name(r["model"]))}</div><small>{_e(_row_source(r))} &middot; '
+        f'coverage {r["weighted_coverage"]:.0%}</small></div><span class="medal" aria-label="rank {i + 1}">{MEDALS[i]}</span></div>'
+        for i, r in enumerate(top)
+    )
+    return f'<div class="podium reveal">{cards}</div>'
+
+
+def _top_bars(rows: list[dict[str, Any]], color: str, n: int = 10) -> str:
+    top = [r for r in rows if r["eligible"]][:n] or rows[:n]
+    bars = "".join(
+        f'<div class="bar" title="{_e(r["model"])}"><span class="l">{_e(short_name(r["model"]))}</span>'
+        f'<span class="t"><i style="--w:{max(0.0, min(r["score"], 100.0)):.2f}%;--i:{i}"></i></span><b>{r["score"]:.1f}</b></div>'
+        for i, r in enumerate(top)
+    )
+    return (f'<figure class="card reveal" style="--c:{color}"><figcaption>Top {len(top)} <span>score 0&ndash;100</span>'
+            f'</figcaption><div class="bars">{bars}</div></figure>')
+
+
+def _distribution(rows: list[dict[str, Any]], color: str) -> str:
+    scores = sorted(r["score"] for r in rows)
+    if not scores:
+        return ""
+    # Zoom the axis onto the populated range so tightly clustered boards stay readable.
+    lo = max(0.0, min(90.0, (min(scores) // 5) * 5))
+    width = (100 - lo) / 10
+    bins = [0] * 10
+    for s in scores:
+        bins[min(int(max(s - lo, 0) // width), 9)] += 1
+    peak = max(bins)
+    cols = "".join(
+        f'<span style="--h:{c / peak * 100:.1f}%;--i:{i}" title="{lo + i * width:.0f}&ndash;{lo + (i + 1) * width:.0f}: '
+        f'{c} model{"" if c == 1 else "s"}"><i></i></span>' for i, c in enumerate(bins)
+    )
+    mid = len(scores) // 2
+    median = scores[mid] if len(scores) % 2 else (scores[mid - 1] + scores[mid]) / 2
+    mean = sum(scores) / len(scores)
+    return (f'<figure class="card reveal" style="--c:{color}"><figcaption>Score distribution <span>{len(scores)} models'
+            f'</span></figcaption><div class="hist" role="img" aria-label="Histogram of scores from {lo:.0f} to 100">'
+            f'{cols}</div><div class="axis"><span>{lo:.0f}</span><span>{(lo + 100) / 2:.0f}</span><span>100</span></div>'
+            f'<div class="stats"><div><b>{scores[-1]:.1f}</b><span>best</span></div><div><b>{median:.1f}</b>'
+            f'<span>median</span></div><div><b>{mean:.1f}</b><span>mean</span></div></div></figure>')
+
+
+def _table(key: str, rows: list[dict[str, Any]], color: str) -> str:
+    show_cov = len({r["weighted_coverage"] for r in rows}) > 1
+    show_src = len({_row_source(r) for r in rows}) > 1
+    body, rank = [], 0
+    for row in rows:
+        rank += row["eligible"]
+        evidence = "".join(
+            '<span class="chip">' + _safe_link(
+                o["result_url"], f"{o['benchmark']} {o['normalized']:.1f} · {o['verification_status']}") + "</span>"
+            for o in row["observations"]
+        ) + "".join(f'<span class="chip miss">missing {_e(m)}</span>' for m in row["missing"])
+        flag = "" if row["eligible"] else ' <span class="badge">unranked</span>'
+        body.append(
+            f'<tr{"" if row["eligible"] else " class=low"} data-model="{_e(row["model"].lower())}" '
+            f'data-rank="{rank if row["eligible"] else 10 ** 6}" data-score="{row["score"]}" '
+            f'data-coverage="{row["weighted_coverage"]}" data-name="{_e(display_name(row["model"]).lower())}">'
+            f'<td class="rank">{rank if row["eligible"] else "–"}</td>'
+            f'<td class="model" title="{_e(row["model"])}">{_e(display_name(row["model"]))}{flag}</td>'
+            f'<td><div class="score"><b>{row["score"]:.2f}</b><span class="t"><i style="--w:'
+            f'{max(0.0, min(row["score"], 100.0)):.2f}%"></i></span></div></td>'
+            + (f'<td class="num">{row["weighted_coverage"]:.2f}</td>' if show_cov else "")
+            + (f'<td class="nowrap">{_e(_row_source(row))}</td>' if show_src else "")
+            + f'<td class="ev-col"><div class="ev">{evidence}</div></td></tr>'
+        )
+    head = ('<th data-key="rank" aria-sort="ascending"><button>#</button></th><th data-key="name"><button>Model</button></th>'
+            '<th data-key="score"><button>Score</button></th>'
+            + ('<th data-key="coverage"><button>Coverage</button></th>' if show_cov else "")
+            + ('<th>Source</th>' if show_src else "") + '<th class="ev-col">Evidence</th>')
+    return (f'<div class="card table-card reveal" data-table style="--c:{color}"><div class="toolbar">'
+            f'<label class="search">{SEARCH_ICON}<input type="search" placeholder="Search models…" '
+            f'aria-label="Search models in {_e(key)}"></label><span class="count">{len(rows)} models</span></div>'
+            f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+            '<button class="more" type="button" hidden></button></div>')
+
+
+def _trend(runs: list[dict[str, Any]], names: dict[str, str], colors: dict[str, str]) -> str:
+    if len(runs) < 2:
+        return '<p class="sub">The trend chart appears once at least two refreshes have been published.</p>'
+    w, h, pad = 720, 240, 36
+    x = lambda i: pad + i * (w - 2 * pad) / (len(runs) - 1)  # noqa: E731
+    y = lambda s: h - pad - max(0.0, min(s, 100.0)) / 100 * (h - 2 * pad)  # noqa: E731
+    grid = "".join(f'<line x1="{pad}" x2="{w - pad}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>'
+                   f'<text x="4" y="{y(v) + 4:.1f}">{v}</text>' for v in (0, 25, 50, 75, 100))
+    breaks = "".join(f'<line class="brk" x1="{x(i):.1f}" x2="{x(i):.1f}" y1="{pad / 2}" y2="{h - pad}">'
+                     f'<title>version break: {_e(run["run_id"])}</title></line>'
+                     for i, run in enumerate(runs) if run["version_break"])
+    lines, legend = [], []
+    for uc, color in colors.items():
+        pts = [(i, run["top"][uc]) for i, run in enumerate(runs) if run["top"].get(uc)]
+        if not pts:
+            continue
+        d = " ".join(f'{"M" if j == 0 else "L"}{x(i):.1f},{y(t["score"]):.1f}' for j, (i, t) in enumerate(pts))
+        dots = "".join(f'<circle cx="{x(i):.1f}" cy="{y(t["score"]):.1f}" r="4" fill="{color}"><title>'
+                       f'{_e(names.get(uc, uc))}: {_e(display_name(t["model"]))} {t["score"]:.2f} ({_e(runs[i]["run_id"])})'
+                       '</title></circle>' for i, t in pts)
+        lines.append(f'<path d="{d}" stroke="{color}"/>{dots}')
+        legend.append(f'<span style="--c:{color}"><i></i>{_e(names.get(uc, uc))}</span>')
+    labels = "".join(f'<text x="{x(i) - 24:.1f}" y="{h - 10}">{_e(run["run_id"][:8])}</text>'
+                     for i, run in enumerate(runs) if len(runs) <= 8 or i in (0, len(runs) - 1))
+    return (f'<figure class="card reveal"><figcaption>Leader score per use case <span>dashed = version break</span>'
+            f'</figcaption><svg class="trend" viewBox="0 0 {w} {h}" role="img" aria-label="Leader score trend">'
+            f'<g class="grid">{grid}</g>{breaks}{"".join(lines)}{labels}</svg>'
+            f'<div class="legend">{"".join(legend)}</div></figure>')
+
+
 def render_html(snapshot: dict[str, Any]) -> str:
-    meta, method = snapshot["meta"], snapshot["method"]
-    parts = [
-        f"<!doctype html><html lang=en><meta charset=utf-8><title>Anti-Maxing Benchmark Aggregate</title><style>{STYLE}</style>",
-        "<h1>Anti-Maxing Benchmark Aggregate</h1>",
-        f"<p>{_e(method['note'])}</p>",
-        f"<p>Run {_e(meta['run_id'])} &middot; generated {_e(meta['generated_at'])} &middot; "
-        f"config {_e(meta['config_hash'][:12])} &middot; revision {_e(meta['app_revision'])}</p>",
-        "<p>Source revisions: " + _e(", ".join(f"{k}={v}" for k, v in sorted(meta["source_revisions"].items()))) + "</p>",
-        f"<p>Weights are fixed (never renormalized). Unreported results score {_e(method['missing_score_penalty'])}; "
-        f"rows need weighted coverage &ge; {_e(method['minimum_weighted_coverage'])} to be ranked.</p>",
+    meta, method, hist = snapshot["meta"], snapshot["method"], snapshot["history"]
+    use_cases = snapshot["use_cases"]
+    colors = {k: PALETTE[i % len(PALETTE)] for i, k in enumerate(use_cases)}
+    names = {k: uc["name"] for k, uc in use_cases.items()}
+    models = {r["model"] for uc in use_cases.values() for r in uc["rows"]}
+    sources = sorted({b["source"] for b in snapshot["benchmarks"].values()})
+    generated = str(meta["generated_at"])
+    p: list[str] = [
+        "<!doctype html><html lang=en><head><meta charset=utf-8>"
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>Anti-Maxing Benchmark Aggregate</title>"
+        f'<meta name="description" content="{_e(method["note"])}">'
+        '<meta name="theme-color" content="#6d5dfc">'
+        f'<link rel="icon" href="{FAVICON}"><style>{site_assets.CSS}</style>'
+        "<script>try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t)}"
+        "catch(e){}</script></head><body>",
+        '<header class="topbar"><div class="wrap"><a class="brand" href="#top"><span class="logo"></span>Anti-Maxing</a>'
+        '<nav class="nav" aria-label="Sections"><a href="#boards">Leaderboards</a><a href="#sources">Sources</a>'
+        '<a href="#history">History</a><a href="#method">Methodology</a></nav>'
+        f'<button class="iconbtn" id="theme" type="button" aria-label="Toggle dark mode">{THEME_ICON}</button></div></header>',
+        '<section class="hero" id="top"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span>'
+        f'<div class="wrap"><span class="eyebrow"><span class="dot"></span>Updated {_e(generated[:10])} &middot; '
+        f'epoch {_e(hist["epoch"])}</span>'
+        '<h1>Anti-Maxing <span class="grad">Benchmark Aggregate</span></h1>'
+        f'<p class="lede">{_e(method["note"])} Scores are rebuilt from maintainer-published results with full provenance.</p>'
+        '<div class="kpis">'
+        f'<div class="card kpi reveal"><b data-count="{len(models)}">{len(models)}</b><span>models scored</span></div>'
+        f'<div class="card kpi reveal"><b data-count="{len(use_cases)}">{len(use_cases)}</b><span>use cases</span></div>'
+        f'<div class="card kpi reveal"><b data-count="{len(snapshot["benchmarks"])}">{len(snapshot["benchmarks"])}</b>'
+        '<span>benchmarks</span></div>'
+        f'<div class="card kpi reveal"><b data-count="{len(sources)}">{len(sources)}</b><span>data sources</span></div>'
+        "</div></div></section>",
+        '<main class="wrap"><section id="boards"><h2>Leaderboards</h2>'
+        f'<p class="sub">Weights are fixed (never renormalized). Unreported results score {_e(method["missing_score_penalty"])}; '
+        f'rows need weighted coverage &ge; {_e(method["minimum_weighted_coverage"])} to be ranked.</p>',
+        '<div class="tabs" role="tablist" aria-label="Use cases">' + "".join(
+            f'<button class="tab" role="tab" type="button" id="tab-{_e(k)}" aria-controls="uc-{_e(k)}" '
+            f'aria-selected="{"true" if i == 0 else "false"}" style="--c:{colors[k]}"><i></i>{_e(uc["name"])}</button>'
+            for i, (k, uc) in enumerate(use_cases.items())) + "</div>",
     ]
-    for uc in snapshot["use_cases"].values():
-        parts.append(f"<h2>{_e(uc['name'])}</h2><table><tr><th>#<th>Model<th>Score<th>Coverage<th>Observed<th>Missing<th>Evidence</tr>")
-        rank = 0
-        for row in uc["rows"]:
-            rank += row["eligible"]
-            cls = "" if row["eligible"] else ' class=low'
-            evidence = "; ".join(
-                _safe_link(o["result_url"], f"{o['benchmark']}={o['normalized']:.1f} ({o['verification_status']})")
-                for o in row["observations"]
-            )
-            parts.append(
-                f"<tr{cls}><td>{rank if row['eligible'] else '–'}<td>{_e(row['model'])}<td>{row['score']:.2f}"
-                f"<td>{row['weighted_coverage']:.2f}<td>{row['observed_count']}<td>{_e(', '.join(row['missing']))}<td>{evidence}</tr>"
-            )
-        parts.append("</table>")
-    parts.append("<h2>Methodology</h2>")
-    parts.append(f"<p>{_e(method['formula'])}</p><p>{_e(method['ranking'])}</p><p>{_e(method['meaning'])}</p>")
-    parts.append(f"<p>Method version {_e(method['version'])}. Unreported results score {_e(method['missing_score_penalty'])}; "
-                 f"eligibility threshold {_e(method['minimum_weighted_coverage'])}.</p>")
-    parts.append("<h2>Benchmarks</h2><ul>")
+    for key, uc in use_cases.items():
+        color = colors[key]
+        benches = [b for b in snapshot["benchmarks"].values() if b["use_case"] == key]
+        chips = "".join(f'<span class="chip src">{_safe_link(b["docs_url"], b["name"])} &middot; '
+                        f'{b["weight"]:.0%}</span>' for b in benches)
+        p.append(
+            f'<article class="board" id="uc-{_e(key)}" role="tabpanel" aria-labelledby="tab-{_e(key)}">'
+            f'<div class="board-head"><div><h2>{_e(uc["name"])}</h2>'
+            f'<p class="sub" style="margin:0">{_e(uc.get("description") or "")}</p></div><div class="chips">{chips}</div></div>'
+            f'{_podium(uc["rows"], color)}<div class="grid2">{_top_bars(uc["rows"], color)}'
+            f'{_distribution(uc["rows"], color)}</div>{_table(key, uc["rows"], color)}</article>'
+        )
+    p.append("</section>")
+
+    status = meta.get("source_status") or {}
+    coverage = meta.get("benchmark_coverage") or {}
+    revisions = meta.get("source_revisions") or {}
+    p.append('<section id="sources"><h2>Data sources</h2><p class="sub">Every refresh pins each source to an '
+             'immutable revision; any fetch or schema failure keeps the previous deployment.</p><div class="cards">')
+    for key, b in snapshot["benchmarks"].items():
+        st = status.get(b["source"], {})
+        rev = next((v for k, v in revisions.items() if k == b["source"] or k.endswith(":" + b["dataset_id"])
+                    or k.endswith(":" + key)), "")
+        cov = coverage.get(key, {})
+        p.append(
+            f'<div class="card src-card reveal"><h3><span class="status{"" if st.get("status", "ok") == "ok" else " bad"}">'
+            f'</span>{_safe_link(b["docs_url"], b["name"])}</h3>'
+            f'<p>{_e(SOURCE_LABELS.get(b["source"], b["source"]))} &middot; <code>{_e(b["dataset_id"])}</code></p>'
+            f'<p>Metric <code>{_e(b["metric"])}</code> &middot; {_e(names.get(b["use_case"], b["use_case"]))}</p>'
+            + (f'<p>{_e(cov["models_observed"])} models observed</p>' if cov else "")
+            + (f'<p>Revision <code>{_e(str(rev)[:12])}</code></p>' if rev else "") + "</div>"
+        )
+    p.append("</div></section>")
+
+    p.append('<section id="history"><h2>Change log and history</h2>'
+             f'<p class="sub">Comparability epoch {_e(hist["epoch"])}. A version break means scores before it are not '
+             "comparable with scores after it.</p>")
+    p.append(_trend(hist["runs"], names, colors))
+    p.append('<div class="card table-card reveal" style="margin-top:14px"><div class="scroll"><table><thead><tr>'
+             "<th>Run</th><th>Epoch</th><th>Changes</th><th>Leaders</th></tr></thead><tbody>")
+    for run in reversed(hist["runs"]):
+        mark = '<span class="badge">&#9888; version break</span> ' if run["version_break"] else ""
+        top = "".join(f'<span class="chip">{_e(names.get(uc, uc))}: {_e(display_name(t["model"]))} {t["score"]:.2f}</span>'
+                      for uc, t in run["top"].items() if t)
+        p.append(f'<tr><td class="num">{_e(run["run_id"])}</td><td class="num">{_e(run["epoch"])}</td>'
+                 f'<td>{mark}{_e("; ".join(run["changes"]) or "none")}</td><td><div class="ev">{top}</div></td></tr>')
+    p.append("</tbody></table></div></div></section>")
+
+    p.append('<section id="method" class="method"><h2>Methodology</h2>'
+             f'<p class="note">{_e(method["meaning"])}</p><p>{_e(method["formula"])}</p><p>{_e(method["ranking"])}</p>'
+             f'<p>Method version {_e(method["version"])}. Unreported results score {_e(method["missing_score_penalty"])}; '
+             f'eligibility threshold {_e(method["minimum_weighted_coverage"])}.</p><h3>Benchmarks</h3>')
     for key, b in snapshot["benchmarks"].items():
         policy = "verified results only" if b["require_verified"] else "all verification states shown"
-        parts.append(f"<li>{_safe_link(b['docs_url'], b['name'])} ({_e(key)}): {_e(b['source'])} / {_e(b['dataset_id'])}, "
-                     f"metric {_e(b['metric'])}, weight {_e(b['weight'])}; {_e(policy)}; "
-                     f"transform: {_e(b['transform'])}</li>")
-    parts.append("</ul>")
-    hist = snapshot["history"]
-    parts.append(f"<h2>Change log and history</h2><p>Comparability epoch {_e(hist['epoch'])}. "
-                 "A version break means scores before it are not comparable with scores after it.</p>"
-                 "<table><tr><th>Run<th>Epoch<th>Changes<th>Top (per use case)</tr>")
-    for run in hist["runs"]:
-        mark = "&#9888; version break: " if run["version_break"] else ""
-        top = "; ".join(f"{uc}: {t['model']} {t['score']:.2f}" for uc, t in run["top"].items() if t)
-        parts.append(f"<tr><td>{_e(run['run_id'])}<td>{_e(run['epoch'])}<td>{mark}{_e('; '.join(run['changes']) or 'none')}"
-                     f"<td>{_e(top)}</tr>")
-    parts.append("</table>")
-    parts.append("<p>Registry data courtesy of <a href=\"https://www.codesota.com\">CodeSOTA</a> (CC BY 4.0) where used.</p></html>")
-    return "\n".join(parts)
+        p.append(f'<details><summary>{_e(b["name"])} <span class="chip">{_e(key)}</span></summary>'
+                 f'<p>{_safe_link(b["docs_url"], "Benchmark documentation")} &middot; {_e(b["source"])} / '
+                 f'{_e(b["dataset_id"])}, metric {_e(b["metric"])}, weight {_e(b["weight"])}; {_e(policy)}.</p>'
+                 + (f'<p>Protocol: {_e(b["protocol"])}</p>' if b.get("protocol") else "")
+                 + f'<p>transform: {_e(b["transform"])}</p></details>')
+    p.append("</section></main>")
+
+    p.append(
+        '<footer><div class="wrap">'
+        f'<p>Run <code>{_e(meta["run_id"])}</code> &middot; generated {_e(generated)} &middot; config '
+        f'<code>{_e(meta["config_hash"][:12])}</code> &middot; revision <code>{_e(str(meta["app_revision"])[:12])}</code> '
+        '&middot; <a href="data/latest.json">latest.json</a></p>'
+        "<p>Source revisions: " + _e(", ".join(f"{k}={v}" for k, v in sorted(revisions.items()))) + "</p>"
+        '<p>Registry data courtesy of <a href="https://www.codesota.com">CodeSOTA</a> (CC BY 4.0); hallucination data from '
+        '<a href="https://github.com/vectara/hallucination-leaderboard">Vectara Hallucination Leaderboard</a> (Apache-2.0); '
+        'pushback data from <a href="https://github.com/petergpt/bullshit-benchmark">BullshitBench</a> (MIT), where used.</p>'
+        f"</div></footer><script>{site_assets.JS}</script></body></html>"
+    )
+    return "\n".join(p)
 
 
 def write_site(snapshot: dict[str, Any], out_dir: Path, records: list[dict[str, Any]] = ()) -> None:
