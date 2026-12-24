@@ -45,6 +45,8 @@ h1{font-size:clamp(2rem,5vw,3.4rem);line-height:1.08;letter-spacing:-.03em;margi
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);backdrop-filter:blur(10px)}
 .kpi{padding:18px 20px}.kpi b{display:block;font-size:1.9rem;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .kpi span{color:var(--muted);font-size:.85rem}
+.kpi b .count-anim{color:inherit;font-size:inherit}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 section{padding:36px 0}h2{font-size:1.6rem;letter-spacing:-.02em;margin:0 0 6px}
 .sub{color:var(--muted);margin:0 0 20px}
 .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:24px;padding:6px;border-radius:14px;background:var(--bg2);width:fit-content;max-width:100%}
@@ -143,10 +145,18 @@ root.setAttribute('data-theme',n);try{localStorage.setItem('theme',n)}catch(e){}
 var io='IntersectionObserver'in window?new IntersectionObserver(function(es){es.forEach(function(e){
 if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.12}):null;
 document.querySelectorAll('.reveal').forEach(function(el){io?io.observe(el):el.classList.add('in')});
-document.querySelectorAll('[data-count]').forEach(function(el){var end=+el.getAttribute('data-count'),t0=null;
-if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
-function step(t){t0=t0||t;var p=Math.min((t-t0)/900,1);el.textContent=Math.round(end*(1-Math.pow(1-p,3))).toLocaleString();
-if(p<1)requestAnimationFrame(step)}requestAnimationFrame(step)});
+document.querySelectorAll('[data-count]').forEach(function(el){var end=+el.getAttribute('data-count'),t0=null,done=false;
+if(document.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+// Keep the true value in the DOM for assistive tech and page snapshots; only a decorative copy counts up.
+var real=document.createElement('span'),anim=document.createElement('span');
+real.className='sr-only';real.textContent=el.textContent;anim.className='count-anim';anim.setAttribute('aria-hidden','true');
+anim.textContent='0';el.textContent='';el.appendChild(real);el.appendChild(anim);
+function finish(){if(done)return;done=true;el.textContent=real.textContent}
+function step(t){if(done)return;t0=t0||t;var p=Math.min((t-t0)/900,1);
+if(p<1){anim.textContent=Math.round(end*(1-Math.pow(1-p,3))).toLocaleString();requestAnimationFrame(step)}else finish()}
+// requestAnimationFrame pauses in hidden tabs, so never leave a partial count on screen.
+requestAnimationFrame(step);setTimeout(finish,1000);
+document.addEventListener('visibilitychange',function(){if(document.hidden)finish()})});
 var tabs=[].slice.call(document.querySelectorAll('.tab'));
 function show(id,push){tabs.forEach(function(t){var on=t.getAttribute('aria-controls')===id;
 t.setAttribute('aria-selected',on);t.tabIndex=on?0:-1;var p=document.getElementById(t.getAttribute('aria-controls'));
