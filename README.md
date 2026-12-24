@@ -11,7 +11,9 @@ A reproducible, static leaderboard for comparing AI models across anti-maxing be
 - Detects methodology or configuration changes and separates them into new comparability epochs so historical trends remain trustworthy.
 - Refreshes on default-branch pushes, twice monthly, and on manual workflow dispatch with GitHub Actions, while preserving the last successful GitHub Pages deployment if a run fails.
 ## GitHub Pages setup
-In the repository's **Settings → Pages**, select **GitHub Actions** as the build and deployment source. A default-branch push triggers the first deployment; alternatively, run **Refresh leaderboard** from the Actions tab on the default branch. The scoreboard becomes available after the build and deploy jobs succeed. History-only commits do not trigger another refresh.
+A repository administrator must enable Pages once: open [Settings → Pages](https://github.com/shaktisinghr/antimax/settings/pages) and select **GitHub Actions** under **Build and deployment → Source**. The workflow token cannot create the Pages site. If **Check GitHub Pages configuration** reports `Not Found`, check this setting before re-running the workflow.
+
+After enabling Pages, run **Refresh leaderboard** from the Actions tab on the default branch, or push or merge a change to that branch. The scoreboard becomes available after the deploy job succeeds. A manual run on a feature branch builds and uploads the site artifact without publishing or pushing history. History-only commits do not trigger another refresh.
 ## Configuration
 Benchmarks, use cases, weights, score scales, source mappings, and model aliases are defined in [`config.yaml`](config.yaml). Disabled benchmark mappings must be reviewed and verified before they are enabled.
 ## Local development

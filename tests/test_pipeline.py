@@ -518,8 +518,10 @@ def test_pages_workflow_publishes_default_branch_pushes_without_history_loop():
     default_branch = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
     assert workflow["jobs"]["build"]["if"] == f"github.event_name != 'push' || {default_branch}"
     assert workflow["jobs"]["deploy"]["if"] == default_branch
+    assert workflow["jobs"]["persist-history"]["if"] == default_branch
     build_steps = workflow["jobs"]["build"]["steps"]
+    assert not any(step.get("uses", "").startswith("actions/configure-pages@") for step in build_steps)
     artifact = next(step for step in build_steps if step.get("uses", "").startswith("actions/upload-pages-artifact@"))
     assert artifact["with"]["path"] == "build/site"
-    assert any(step.get("uses", "").startswith("actions/deploy-pages@")
-               for step in workflow["jobs"]["deploy"]["steps"])
+    deploy_actions = [step["uses"].split("@")[0] for step in workflow["jobs"]["deploy"]["steps"] if "uses" in step]
+    assert deploy_actions.index("actions/configure-pages") < deploy_actions.index("actions/deploy-pages")
