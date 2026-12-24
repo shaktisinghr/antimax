@@ -11,7 +11,8 @@ import yaml
 from src import main as app
 from src import history, render, scoring, summary
 from src.config import ConfigError, load_config, parse_config
-from src.sources import codesota, export, github_file, hf_results, huggingface
+from src.models import model_key
+from src.sources import codesota, export, github_file, hf_file, hf_results, huggingface
 from src.sources.base import Cache, RawScore, SourceError, http_get_json, http_get_text
 
 FIX = Path(__file__).parent / "fixtures"
@@ -45,9 +46,12 @@ def raw(model, bench, value, status="verified"):
 def test_shipped_config_valid_and_enables_verified_mapping():
     c = load_config("config.yaml")
     b = c.enabled_benchmarks()
-    assert [x.key for x in b] == ["agentic_coding", "vectara_hhem", "bullshit_bench"]
-    assert all(x.protocol and x.docs_url for x in b)
-    assert b[0].require_verified
+    assert list(c.use_cases) == ["coding", "visual", "hallucination"]
+    assert c.model_matching == "normalized"
+    assert {x.key for x in c.enabled_benchmarks("hallucination")} == {"vectara_hhem", "bullshit_bench"}
+    assert all(x.protocol and x.docs_url and x.subcategory for x in b)
+    for uc in c.use_cases:
+        assert {x.subcategory for x in c.enabled_benchmarks(uc)} == set(c.use_cases[uc]["subcategories"])
 
 
 def test_deprecation_metadata_validated():
@@ -440,9 +444,11 @@ def test_github_file_pins_commit_and_maps_columns(tmp_path):
     assert rows[0].result_url == f"https://github.com/o/r/blob/{SHA}/data/board.csv"
     assert scoring.normalize(rows[0].raw_value, b) == pytest.approx(95)
     github_file.fetch(b, "t", get_json=get_json, get_text=lambda *a, **k: pytest.fail("refetched"), cache=Cache(tmp_path))
-    for text in ("model,other\nm,1\n", "model,avg_score\nm,x\n", "model,avg_score\nm,1\nm,2\n", "model,avg_score\n"):
+    for text in ("model,other\nm,1\n", "model,avg_score\nm,x\n", "model,avg_score\n"):
         with pytest.raises(SourceError):
             github_file.parse(text, b, SHA, "t")
+    dup = github_file.parse("model,avg_score\nm,1\nm,2\n", b, SHA, "t")
+    assert len({r.source_record_id for r in dup}) == 2   # kept apart; scoring resolves the conflict
 
 
 def test_github_file_config_rejects_unsafe_paths_and_repos():
@@ -480,6 +486,120 @@ def test_hf_results_uses_latest_file_per_model_at_pinned_sha():
     with pytest.raises(SourceError):
         hf_results.fetch(b, {}, "t", get=lambda url, headers=None: {"sha": SHA, "siblings": siblings}
                          if "/api/" in url else {"results": {}})
+
+
+@pytest.mark.parametrize("raw_id,key", [
+    ("anthropic/claude-opus-4-5-20251101", "claude-opus-4.5"),
+    ("Claude Opus 4.5", "claude-opus-4.5"),
+    ("anthropic/claude-3.7-sonnet:thinking@reasoning=default", "claude-3.7-sonnet"),
+    ("openai/gpt-5-high-2025-08-07", "gpt-5"),
+    ("GPT-6.3 Astra (Max)", "gpt-6.3-astra"),
+    ("zai-org/glm-4p7", "glm-4.7"),
+    ("google/gemma-3-27b", "gemma-3-27b"),
+    ("gpt-6-astra-pro", "gpt-6-astra-pro"),
+])
+def test_model_key_normalizes_naming_conventions(raw_id, key):
+    assert model_key(raw_id) == key
+
+
+def test_normalized_matching_joins_sources_and_keeps_best_variant():
+    c = cfg(model_matching="normalized")
+    out = scoring.score_run(c, [
+        raw("org/model-x@reasoning=low", "a", 0.4), raw("org/model-x@reasoning=high", "a", 0.9),
+        raw("Model X", "b", 0.5), raw("Model One", "b", 0.1),
+    ])["uc"]
+    top = out[0]
+    assert top["model"] == "model-x" and top["score"] == pytest.approx(70) and top["eligible"]
+    a = next(o for o in top["observations"] if o["benchmark"] == "a")
+    assert a["model_id_as_reported"] == "org/model-x@reasoning=high" and a["variants_considered"] == 2
+    assert out[1]["model"] == "model-1"   # reviewed alias still applies
+    with pytest.raises(scoring.ScoringError):   # exact mode keeps failing on conflicts
+        scoring.score_run(cfg(), [raw("m", "a", 0.1), raw("m", "a", 0.2)])
+
+
+def sub_cfg(**over):
+    return parse_config({
+        "system": {"minimum_weighted_coverage": 0.8, "model_matching": "normalized"},
+        "sources": {"huggingface": {"enabled": True}},
+        "use_cases": {"uc": {"name": "UC", "subcategories": {"s1": {"name": "One"}, "s2": "Two"}, "benchmarks": {
+            "a": BENCH(weight=0.25, subcategory="s1"), "b": BENCH(weight=0.25, subcategory="s1"),
+            "c": BENCH(weight=0.5, subcategory="s2"), **over}}},
+    })
+
+
+def test_subcategory_boards_rescale_weights_and_validate():
+    c = sub_cfg()
+    scores = scoring.score_run(c, [raw("m", "a", 1.0), raw("m", "b", 0.5), raw("n", "c", 0.6)])
+    assert [r["eligible"] for r in scores["uc"]] == [False, False]   # neither covers 0.8 overall
+    subs = scoring.subcategory_scores(c, scores)["uc"]
+    assert subs["s1"][0]["model"] == "m" and subs["s1"][0]["score"] == pytest.approx(75) and subs["s1"][0]["eligible"]
+    assert subs["s2"][0]["model"] == "n" and subs["s2"][0]["score"] == pytest.approx(60)
+    snap = render.build_snapshot(c, scores, {"run_id": "r", "generated_at": "2026-01-01T00:00:00Z",
+                                             "config_hash": "h" * 64, "source_revisions": {}, "app_revision": "x"})
+    assert snap["use_cases"]["uc"]["subcategories"]["s2"]["name"] == "Two"
+    page = render.render_html(snap)
+    assert 'id="sp-uc-s1"' in page and "No model is ranked on this board yet" in page
+    for bad in ({"c": BENCH(weight=0.5, subcategory="nope")}, {"c": BENCH(weight=0.5)}):
+        with pytest.raises(ConfigError):
+            sub_cfg(**bad)
+
+
+def test_relative_scale_uses_snapshot_bounds():
+    b = github_bench(score={"scale": "relative", "direction": "higher_is_better"})
+    assert scoring.normalize(1500, b, (1000, 2000)) == 50
+    with pytest.raises(scoring.ScoringError):
+        scoring.normalize(1500, b, (1500, 1500))
+    with pytest.raises(ConfigError):
+        cfg({"a": BENCH(weight=1, score={"scale": "relative", "direction": "higher_is_better"})})
+
+
+def hf_file_bench(**over):
+    return parse_config({
+        "sources": {"hf_file": {"enabled": True}},
+        "use_cases": {"uc": {"benchmarks": {"a": BENCH(**{
+            "source": "hf_file", "weight": 1, "repo": "o/board", "path": "lb/overall.json",
+            "export_format": "json", "rows_field": "data.rows", "model_field": "name", "value_field": "score",
+            "row_filter": {"eligible": True}, "score": {"scale": "percent", "direction": "higher_is_better"},
+            **over})}}},
+    }).benchmarks["a"]
+
+
+def test_hf_file_reads_pinned_json_rows_with_filter(tmp_path):
+    b = hf_file_bench()
+    doc = {"data": {"rows": [{"name": "M1", "score": 70, "eligible": True},
+                             {"name": "M2", "score": 90, "eligible": False}]}}
+    urls = []
+
+    def get_json(url, headers=None):
+        urls.append(url)
+        return {"sha": SHA}
+
+    def get_text(url, headers=None, accept=None):
+        urls.append(url)
+        return json.dumps(doc)
+
+    rev, rows = hf_file.fetch(b, {}, "t", get_json=get_json, get_text=get_text, cache=Cache(tmp_path))
+    assert rev == SHA and urls == ["https://huggingface.co/api/datasets/o/board/revision/main",
+                                   f"https://huggingface.co/datasets/o/board/resolve/{SHA}/lb/overall.json"]
+    assert [(r.model_id, r.raw_value) for r in rows] == [("M1", 70.0)]
+    space = hf_file_bench(repo_type="space", export_format="csv", rows_field=None, row_filter=None)
+    assert hf_file._file_url(space, "https://huggingface.co", SHA, "blob").startswith("https://huggingface.co/spaces/o/board/blob/")
+    for bad in ({"repo_type": "model"}, {"export_format": "csv"}):   # rows_field is JSON-only
+        with pytest.raises(ConfigError):
+            hf_file_bench(**bad)
+
+
+def test_hf_file_reads_parquet(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+    buf = io.BytesIO()
+    pq.write_table(pa.table({"name": ["A", "B"], "score": [1.0, 2.0], "eligible": ["true", "false"]}), buf)
+    b = hf_file_bench(path="lb/x.parquet", export_format="parquet", rows_field=None)
+    rev, rows = hf_file.fetch(b, {}, "t", get_json=lambda url, headers=None: {"sha": SHA},
+                              get_bytes=lambda url, headers=None, accept=None: buf.getvalue(), cache=Cache(tmp_path))
+    assert [(r.model_id, r.raw_value) for r in rows] == [("A", 1.0)]
+    with pytest.raises(SourceError):
+        hf_file.load_parquet(b"not parquet", b)
 
 
 def test_render_strips_source_prefix_and_lists_every_use_case(tmp_path):

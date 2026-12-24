@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import history, render, scoring, summary
 from .config import Config, load_config
-from .sources import codesota, export, github_file, hf_results, huggingface
+from .sources import codesota, export, github_file, hf_file, hf_results, huggingface
 from .sources.base import Cache, RawScore, SourceError
 
 
@@ -52,6 +52,13 @@ def collect(cfg: Config, fetched_at: str, cache: Cache | None = None) -> tuple[l
     for bench in (b for b in enabled if b.source == "hf_results"):
         revision, rows = hf_results.fetch(bench, hr_cfg, fetched_at, hr_token, cache=cache)
         revisions[f"hf_results:{bench.dataset_id}"] = revision
+        raws += rows
+
+    hf_file_cfg = cfg.sources.get("hf_file", {})
+    hf_file_token = os.environ.get(hf_file_cfg.get("api_key_env", "")) or None
+    for bench in (b for b in enabled if b.source == "hf_file"):
+        revision, rows = hf_file.fetch(bench, hf_file_cfg, fetched_at, hf_file_token, cache=cache)
+        revisions[f"hf_file:{bench.key}"] = revision
         raws += rows
     return raws, revisions
 

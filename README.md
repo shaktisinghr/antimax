@@ -2,11 +2,24 @@
 A reproducible, static leaderboard for comparing AI models across anti-maxing benchmarks.
 **Published scoreboard:** https://shaktisinghr.github.io/antimax/
 ## Features
-- Ranks models by use case with normalized 0-100 benchmark scores.
-- Uses fixed, documented benchmark weights and marks rows without enough weighted coverage as ineligible.
-- Applies model aliases to merge known name variants without fuzzy matching.
-- Supports Hugging Face leaderboard data, CodeSOTA registry data, Hugging Face per-model results datasets, commit-pinned GitHub CSV/JSON files, and allowlisted JSON/CSV exports.
-- Ships three use cases: **Development & Coding** (CodeSOTA), **Hallucination Resistance** ([Vectara HHEM leaderboard](https://github.com/vectara/hallucination-leaderboard), factual consistency rate) and **Pushback on Nonsense** ([BullshitBench](https://github.com/petergpt/bullshit-benchmark), average judge score on a 0–2 scale).
+- Ranks models by category with normalized 0-100 benchmark scores. Each category has a combined board and one board per subcategory; subcategory boards reuse the category weights, rescaled within the subcategory.
+- Uses fixed, documented benchmark weights and marks rows without enough weighted coverage (0.8) as ineligible.
+- Matches models across sources with a deterministic name normalizer and reviewed aliases. Org prefixes, dates, reasoning-effort suffixes and serving tags are stripped, and there is no fuzzy matching. When several variants of one model report the same benchmark, the best one is kept and shown in the evidence ("best of N").
+- Supports Hugging Face leaderboard data, CodeSOTA registry data, Hugging Face per-model results datasets, commit-pinned Hugging Face dataset/Space files (JSON, CSV, Parquet), commit-pinned GitHub CSV/JSON files, and allowlisted JSON/CSV exports.
+- Ships three categories:
+
+  | Category | Subcategory | Source (license) |
+  |---|---|---|
+  | **Coding** | Frontend | [LMArena WebDev](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) (CC BY 4.0) |
+  | | Backend & agentic | [LMArena Agent](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) (CC BY 4.0). SWE-bench Verified via CodeSOTA is configured but disabled because its data stops in April 2026. |
+  | | Gaming | [GameBench 2](https://huggingface.co/datasets/DuelLab/gamebench-2-results) |
+  | **Visual** | Image | LMArena Text-to-Image and Image Edit |
+  | | Video | LMArena Text-to-Video and Image-to-Video |
+  | | 3D | [Hi3DEval](https://huggingface.co/spaces/3DTopia/3DGen-Leaderboard) (MIT). No Blender-use benchmark with a licensed results file was found. |
+  | **Hallucination Resistance** | Grounded summarization | [Vectara HHEM](https://github.com/vectara/hallucination-leaderboard) |
+  | | Pushback on nonsense | [BullshitBench](https://github.com/petergpt/bullshit-benchmark) |
+
+  Arena ratings are relative human-preference Elo scores. They are rescaled 0–100 across each snapshot (`relative` scale). Image, video and 3D models rarely overlap, so the combined Visual board usually ranks no model, and the subcategory boards are the useful view there.
 - Renders a self-contained, responsive page with light/dark themes, use-case tabs, podium and bar charts, score distributions, searchable and sortable tables, and a history trend chart. It uses no external scripts, fonts, or CDNs and works without JavaScript.
 - Keeps source revisions, verification status, result links, and benchmark metadata visible with each result.
 - Publishes machine-readable snapshots at `data/latest.json` and date-stamped history records at `data/history/`.

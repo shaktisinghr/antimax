@@ -7,6 +7,7 @@ the benchmark maintainer's own harness, so they are recorded as verified.
 """
 from __future__ import annotations
 
+import json
 import math
 import urllib.parse
 from typing import Any, Callable
@@ -27,16 +28,39 @@ def resolve_revision(
     return sha
 
 
-def parse(text: str, bench: Benchmark, sha: str, fetched_at: str) -> list[RawScore]:
+def field(row: Any, path: str) -> Any:
+    for part in path.split("."):
+        row = row.get(part) if isinstance(row, dict) else None
+    return row
+
+
+def load_rows(text: str, bench: Benchmark) -> list[Any]:
     model_field, value_field = bench.model_field or "model_id", bench.value_field or "value"
-    rows = _rows(text, bench.export_format or "", bench.key, (model_field, value_field))
-    page = f"https://github.com/{bench.repo}/blob/{sha}/{bench.path}"
+    if bench.export_format == "json" and bench.rows_field:
+        try:
+            doc = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise SourceError(f"{bench.key}: invalid JSON file") from e
+        rows = field(doc, bench.rows_field)
+        if not isinstance(rows, list):
+            raise SourceError(f"{bench.key}: {bench.rows_field} is not a list")
+        return rows
+    return _rows(text, bench.export_format or "", bench.key, (model_field, value_field))
+
+
+def parse_rows(
+    rows: list[Any], bench: Benchmark, source: str, revision: str, fetched_at: str, page: str,
+) -> list[RawScore]:
+    """Validate maintainer-published rows; `row_filter` keeps only rows the maintainer marks as in scope."""
+    model_field, value_field = bench.model_field or "model_id", bench.value_field or "value"
     out: list[RawScore] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     for i, row in enumerate(rows):
         if not isinstance(row, dict):
             raise SourceError(f"{bench.key}: row {i} is not an object")
-        model_id, raw_value = row.get(model_field), row.get(value_field)
+        if any(_text(field(row, k)) != _text(v) for k, v in bench.row_filter):
+            continue
+        model_id, raw_value = field(row, model_field), field(row, value_field)
         if not isinstance(model_id, str) or not model_id.strip():
             raise SourceError(f"{bench.key}: row {i} has no {model_field}")
         try:
@@ -48,12 +72,13 @@ def parse(text: str, bench: Benchmark, sha: str, fetched_at: str) -> list[RawSco
         if not math.isfinite(value):
             raise SourceError(f"{bench.key}: row {i} has a non-finite {value_field}")
         model_id = model_id.strip()
-        if model_id in seen:
-            raise SourceError(f"{bench.key}: duplicate row for {model_id}")
-        seen.add(model_id)
+        # Same-name rows are kept with distinct record IDs; scoring decides (exact matching fails
+        # on the conflict, normalized matching keeps the best variant).
+        seen[model_id] = seen.get(model_id, 0) + 1
+        record = f"{bench.repo}:{bench.path}:{model_id}" + (f"#{seen[model_id]}" if seen[model_id] > 1 else "")
         out.append(RawScore(
-            source="github", source_record_id=f"{bench.repo}:{bench.path}:{model_id}",
-            source_revision=sha, fetched_at=fetched_at, model_id=model_id,
+            source=source, source_record_id=record,
+            source_revision=revision, fetched_at=fetched_at, model_id=model_id,
             benchmark_key=bench.key, source_dataset_id=bench.dataset_id, task_id=bench.task_id,
             metric=bench.metric, raw_value=value, raw_unit=bench.scale, evaluation_date=None,
             verification_status="verified", evaluation_protocol=bench.protocol, result_url=page,
@@ -61,6 +86,16 @@ def parse(text: str, bench: Benchmark, sha: str, fetched_at: str) -> list[RawSco
     if not out:
         raise SourceError(f"{bench.key}: no results returned where results are expected")
     return out
+
+
+def _text(value: Any) -> str:
+    # CSV cells are strings; compare filters on a normalized text form so `true` matches "True".
+    return str(value).strip().lower()
+
+
+def parse(text: str, bench: Benchmark, sha: str, fetched_at: str) -> list[RawScore]:
+    page = f"https://github.com/{bench.repo}/blob/{sha}/{bench.path}"
+    return parse_rows(load_rows(text, bench), bench, "github", sha, fetched_at, page)
 
 
 def fetch(

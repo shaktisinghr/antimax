@@ -1,7 +1,15 @@
 # Anti-Maxing AI Leaderboard — Low-Level Design
 
-**Status:** Core pipeline implemented. Three benchmarks are enabled, each in its own use case: `agentic_coding` (CodeSOTA), `vectara_hhem` (Vectara HHEM via the `hf_results` adapter) and `bullshit_bench` (BullshitBench via the `github` adapter). All three were verified against live sources. Remaining benchmark mappings and hardening are open.
-**Review date:** 2026-12-18
+**Status:** Core pipeline implemented (method version 2). There are three categories: `coding`, `visual` and `hallucination`. Each combines several benchmarks grouped into subcategories (see §1a). The enabled sources were verified against live data. SWE-bench Verified (`agentic_coding`) stays configured but disabled because its data is stale.
+**Review date:** 2026-12-24
+
+## 1a. Implementation update — categories and multi-source matching
+
+- **Categories and subcategories.** Each use case declares `subcategories` and each benchmark names one. The site shows a combined board and, when a use case has at least two active subcategories, one board per subcategory. A subcategory board reuses the category's benchmark weights, rescaled to sum to 1 inside that subcategory. The same 0.8 coverage threshold applies. When a board has no eligible model, it shows a notice, and the tab opens on the first subcategory board that does have rankings.
+- **`hf_file` adapter.** This reads a single JSON, CSV or Parquet file from a Hugging Face dataset or Space (`repo_type`). The `ref` is resolved to a commit SHA through `/api/{datasets|spaces}/{repo}/revision/{ref}`, and the file is fetched from `/resolve/{sha}/{path}`. Parquet is decoded with `pyarrow`. `rows_field` selects a nested row list, and `row_filter` keeps only rows whose (dotted) fields equal the given values. The `github` adapter shares this row parser. Duplicate model names inside one file are kept as separate rows and resolved by scoring.
+- **Model matching.** With `system.model_matching: normalized`, raw IDs go through `src/models.py:model_key`, a deterministic normalizer. It drops the org prefix, dates, parentheticals, serving suffixes and trailing reasoning-effort tokens, and it canonicalizes version separators. Reviewed aliases are applied afterwards. No fuzzy matching is used. If several variants map to one key for the same benchmark, the best one is kept and its as-reported ID and variant count are recorded. `exact` mode keeps the original behaviour, where conflicting duplicates are an error.
+- **`relative` scale (exception to §8).** Elo-style ratings such as LMArena have no fixed bounds. For these file sources only, the `relative` scale maps the snapshot's minimum–maximum to 0–100. The rule ID records this (`relative[lo,hi]/dir`). Scores are therefore cohort-relative and may shift when models are added; the methodology section discloses this.
+- **Licensing.** Only sources with a clear licence are enabled: LMArena (CC BY 4.0), GameBench 2, Hi3DEval (MIT), Vectara, BullshitBench and CodeSOTA. BaxBench and ArtifactsBench were evaluated but left out because their result repositories have no licence. No public Blender-use benchmark with a licensed results file was found.
 
 ## 1. Summary and decisions
 
@@ -220,7 +228,7 @@ higher-is-better: 100 * (value - min) / (max - min)
 lower-is-better:  100 * (max - value) / (max - min)
 ```
 
-Validate bounds and reject out-of-range values unless a benchmark-specific documented rule says otherwise. Do not min-max scale against the models present in a given refresh: that makes scores and trends change when the cohort changes. Do not average incompatible tasks/variants or mix units. A 0–100 aggregate is a comparison index, not a claim that different benchmarks measure the same construct.
+Validate bounds and reject out-of-range values unless a benchmark-specific documented rule says otherwise. Do not min-max scale against the models present in a given refresh (the one documented exception is the `relative` scale for unbounded rating feeds; see §1a): that makes scores and trends change when the cohort changes. Do not average incompatible tasks/variants or mix units. A 0–100 aggregate is a comparison index, not a claim that different benchmarks measure the same construct.
 
 For model `m` in category `c`, with configured weights `w_i`, observed normalized values `s_{m,i}`, and configured missing penalty `p`:
 
