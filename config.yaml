@@ -18,6 +18,15 @@ sources:
     registry_repo: kwikiel/codesota.com
     registry_path: registry
     registry_ref: master            # resolved to a commit SHA once per run
+  github:
+    # Structured JSON/CSV files in benchmark maintainers' repos; per benchmark set repo, ref,
+    # path, export_format, model_field and value_field. The ref is resolved to a commit SHA.
+    enabled: true
+  hf_results:
+    # Hub datasets laid out as <org>/<model>/results_<timestamp>.json; pinned to the dataset SHA.
+    enabled: true
+    base_url: https://huggingface.co
+    api_key_env: HF_TOKEN
 
 # Optional allowlisted JSON/CSV exports (never HTML). Enable the source and, per benchmark, set
 #   source: export, export_url (https, host in allowed_hosts), export_format: json|csv, artifact_version.
@@ -70,14 +79,6 @@ use_cases:
         dataset_id: "396"              # registry ID; pin task and context length first
         metric: accuracy
         score: {scale: percent, direction: higher_is_better}
-      pushback:
-        enabled: false
-        name: Bullshit Bench
-        weight: 0.10
-        source: huggingface
-        dataset_id: OpenCompass/bullshit_bench   # unverified; confirm intended benchmark
-        metric: accuracy
-        score: {scale: fraction, direction: higher_is_better}
 
   reasoning:
     name: Reasoning & Analysis
@@ -107,6 +108,47 @@ use_cases:
         dataset_id: hotpotqa             # pin distractor/fullwiki and F1 variant
         metric: f1
         score: {scale: fraction, direction: higher_is_better}
+
+  hallucination:
+    name: Hallucination Resistance
+    description: Faithfulness to source documents when summarizing (no invented facts)
+    benchmarks:
+      vectara_hhem:
+        enabled: true
+        name: Vectara Hallucination Leaderboard (HHEM)
+        # Maintainer-run: every model summarizes the same documents and HHEM-2.3 judges
+        # factual consistency. Verified against vectara/results (one results file per model).
+        weight: 1.0
+        source: hf_results
+        dataset_id: vectara/results
+        metric: factual_consistency_rate
+        value_field: results.factual_consistency_rate.factual_consistency_rate
+        protocol: Vectara HHEM grounded summarization; factual consistency rate (100 - hallucination rate); answer rate not included
+        docs_url: https://github.com/vectara/hallucination-leaderboard
+        score: {scale: percent, direction: higher_is_better}
+
+  pushback:
+    name: Pushback on Nonsense
+    description: Recognizing and challenging nonsensical premises instead of confabulating an answer
+    benchmarks:
+      bullshit_bench:
+        enabled: true
+        name: BullshitBench
+        # Maintainer-run judge-panel score (0 = accepts nonsense, 2 = clearly pushes back).
+        # Reasoning-effort variants are published as separate model IDs and kept separate.
+        weight: 1.0
+        source: github
+        dataset_id: petergpt/bullshit-benchmark
+        repo: petergpt/bullshit-benchmark
+        ref: main
+        path: data/latest/leaderboard.csv
+        export_format: csv
+        model_field: model
+        value_field: avg_score
+        metric: avg_score
+        protocol: BullshitBench nonsense-question set, judge-panel mean score per response (0-2)
+        docs_url: https://github.com/petergpt/bullshit-benchmark
+        score: {scale: bounded, direction: higher_is_better, min: 0, max: 2}
 
 # Exact, reviewed alias mappings only; unknown IDs stay source-qualified.
 model_aliases:
