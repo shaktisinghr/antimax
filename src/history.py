@@ -20,12 +20,17 @@ from .scoring import METHOD_VERSION
 BENCH_FIELDS = (
     "enabled", "source", "dataset_id", "task_id", "metric", "weight", "scale", "direction",
     "min", "max", "protocol", "require_verified", "deprecated", "replaced_by",
-    "repo", "path", "model_field", "value_field",
+    "repo", "path", "model_field", "value_field", "subcategory", "repo_type", "rows_field", "row_filter",
 )
 
 
 class HistoryError(ValueError):
     pass
+
+
+def _plain(value: Any) -> Any:
+    # Stored definitions are compared with ones reloaded from JSON, so use JSON-native shapes.
+    return dict(value) if isinstance(value, tuple) else value
 
 
 def definitions(cfg: Config) -> dict[str, Any]:
@@ -34,10 +39,11 @@ def definitions(cfg: Config) -> dict[str, Any]:
         "method_version": METHOD_VERSION,
         "missing_score_penalty": cfg.missing_score_penalty,
         "minimum_weighted_coverage": cfg.minimum_weighted_coverage,
+        "model_matching": cfg.model_matching,
         "aliases_hash": hashlib.sha256(aliases.encode()).hexdigest(),
         "aliases": dict(sorted(cfg.aliases.items())),
         "benchmarks": {
-            b.key: {"use_case": b.use_case, **{f: getattr(b, f) for f in BENCH_FIELDS}}
+            b.key: {"use_case": b.use_case, **{f: _plain(getattr(b, f)) for f in BENCH_FIELDS}}
             for b in cfg.benchmarks.values() if b.enabled
         },
     }
@@ -46,8 +52,8 @@ def definitions(cfg: Config) -> dict[str, Any]:
 def diff(prev: dict[str, Any], cur: dict[str, Any]) -> list[str]:
     """Human-readable reasons the two definition sets are not comparable."""
     out: list[str] = []
-    for field in ("method_version", "missing_score_penalty", "minimum_weighted_coverage"):
-        if prev.get(field) != cur[field]:
+    for field in ("method_version", "missing_score_penalty", "minimum_weighted_coverage", "model_matching"):
+        if prev.get(field, "exact" if field == "model_matching" else None) != cur[field]:
             out.append(f"{field} changed: {prev.get(field)!r} -> {cur[field]!r}")
     if prev.get("aliases_hash") != cur["aliases_hash"]:
         old, new = prev.get("aliases", {}), cur["aliases"]

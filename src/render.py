@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from . import history, scoring, site_assets
 from .config import Config
+from .models import model_key
 
 
 
@@ -25,7 +27,12 @@ METHOD_TEXT = {
     "version": scoring.METHOD_VERSION,
     "formula": "category_score = sum(weight_i * (normalized_i if observed else penalty)); "
                "coverage = sum(weight_i for observed benchmarks). Weights are fixed and are never "
-               "renormalized per model.",
+               "renormalized per model. Subcategory boards use the same rule with the subcategory's "
+               "weights rescaled to sum to 1.",
+    "matching": "Model names are matched across sources by a deterministic normalization (lower-case, "
+                "provider prefix, dates, reasoning-effort and serving suffixes removed) plus reviewed "
+                "aliases. When a source lists several variants of one model (for example reasoning "
+                "efforts), the best-scoring variant is used for that benchmark and named in the evidence.",
     "ranking": "Eligible rows (coverage >= threshold) rank first by score, then coverage, then "
                "canonical model ID. Lower-coverage rows are shown flagged and unranked.",
     "meaning": "A 0-100 comparison index over the configured benchmarks. It does not claim that "
@@ -39,6 +46,7 @@ def build_snapshot(
 ) -> dict[str, Any]:
     if records is None:
         records = [history.build_record(cfg, scores, meta, [])]
+    subs = scoring.subcategory_scores(cfg, scores)
     return {
         "meta": meta,
         "method": {
@@ -50,7 +58,7 @@ def build_snapshot(
         "history": history.summarize(records),
         "benchmarks": {
             b.key: {
-                "name": b.name, "use_case": b.use_case, "source": b.source,
+                "name": b.name, "use_case": b.use_case, "subcategory": b.subcategory, "source": b.source,
                 "dataset_id": b.dataset_id, "task_id": b.task_id, "metric": b.metric,
                 "weight": b.weight, "scale": b.scale, "direction": b.direction,
                 "protocol": b.protocol, "docs_url": b.docs_url,
@@ -60,16 +68,42 @@ def build_snapshot(
         },
         "use_cases": {
             k: {"name": cfg.use_cases[k].get("name", k),
-                "description": cfg.use_cases[k].get("description", ""), "rows": rows} for k, rows in scores.items()
+                "description": cfg.use_cases[k].get("description", ""), "rows": rows,
+                "subcategories": {
+                    sub: {**_sub_meta(sub, cfg.use_cases[k]["subcategories"][sub]), "rows": sub_rows}
+                    for sub, sub_rows in subs.get(k, {}).items()
+                }} for k, rows in scores.items()
         },
     }
+
+
+def _sub_meta(key: str, value: Any) -> dict[str, str]:
+    if isinstance(value, dict):
+        return {"name": str(value.get("name", key)), "description": str(value.get("description", ""))}
+    return {"name": str(value or key), "description": ""}
 
 
 PALETTE = ("#6d5dfc", "#00b3a4", "#f59e0b", "#ec4899", "#3b82f6", "#10b981")
 SOURCE_LABELS = {
     "codesota": "CodeSOTA", "huggingface": "Hugging Face", "hf_results": "Hugging Face",
-    "github": "GitHub", "export": "Export",
+    "hf_file": "Hugging Face", "github": "GitHub", "export": "Export",
 }
+# (predicate on a snapshot benchmark, attribution HTML); only attributions for sources in use are shown.
+ATTRIBUTIONS = (
+    (lambda b: b["source"] == "codesota",
+     'Registry data courtesy of <a href="https://www.codesota.com">CodeSOTA</a> (CC BY 4.0)'),
+    (lambda b: b["dataset_id"] == "lmarena-ai/leaderboard-dataset",
+     'arena ratings from <a href="https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset">LMArena</a> (CC BY 4.0)'),
+    (lambda b: b["dataset_id"] == "DuelLab/gamebench-2-results",
+     'game results from <a href="https://huggingface.co/datasets/DuelLab/gamebench-2-results">GameBench 2</a> (CC BY 4.0)'),
+    (lambda b: b["dataset_id"] == "3DTopia/3DGen-Leaderboard",
+     '3D results from <a href="https://huggingface.co/spaces/3DTopia/3DGen-Leaderboard">Hi3DEval / 3DGen-Leaderboard</a> (MIT)'),
+    (lambda b: b["dataset_id"] == "vectara/results",
+     'hallucination data from <a href="https://github.com/vectara/hallucination-leaderboard">Vectara Hallucination '
+     'Leaderboard</a> (Apache-2.0)'),
+    (lambda b: b["dataset_id"] == "petergpt/bullshit-benchmark",
+     'pushback data from <a href="https://github.com/petergpt/bullshit-benchmark">BullshitBench</a> (MIT)'),
+)
 MEDALS = ("&#129351;", "&#129352;", "&#129353;")
 SEARCH_ICON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
                '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>')
@@ -94,6 +128,20 @@ def short_name(model: str) -> str:
     return name.split("/", 1)[1] if "/" in name.split(" ", 1)[0] else name
 
 
+def row_name(row: dict[str, Any]) -> str:
+    """Human-readable label for a row: a source's own display name for the model when one maps to
+    the canonical key (e.g. "GPT-6.3 Astra" for gpt-6.3-astra), else the display form of the key."""
+    names = sorted({re.sub(r"\s*\([^)]*\)|@.*$", "", o.get("model_id_as_reported") or "").strip()
+                    for o in row.get("observations", [])})
+    pretty = [n for n in names if " " in n and "/" not in n and model_key(n) == row["model"]]
+    return pretty[0] if pretty else display_name(row["model"])
+
+
+def _short(row: dict[str, Any]) -> str:
+    name = row_name(row)
+    return name.split("/", 1)[1] if "/" in name.split(" ", 1)[0] else name
+
+
 def _row_source(row: dict[str, Any]) -> str:
     sources = sorted({o["source"] for o in row["observations"]})
     return ", ".join(SOURCE_LABELS.get(s, s) for s in sources)
@@ -113,7 +161,7 @@ def _podium(rows: list[dict[str, Any]], color: str) -> str:
         return ""
     cards = "".join(
         f'<div class="card pod" title="{_e(r["model"])}">{_ring(r["score"], color)}'
-        f'<div><div class="name" title="{_e(r["model"])}">{_e(short_name(r["model"]))}</div><small>{_e(_row_source(r))} &middot; '
+        f'<div><div class="name" title="{_e(r["model"])}">{_e(_short(r))}</div><small>{_e(_row_source(r))} &middot; '
         f'coverage {r["weighted_coverage"]:.0%}</small></div><span class="medal" aria-label="rank {i + 1}">{MEDALS[i]}</span></div>'
         for i, r in enumerate(top)
     )
@@ -123,7 +171,7 @@ def _podium(rows: list[dict[str, Any]], color: str) -> str:
 def _top_bars(rows: list[dict[str, Any]], color: str, n: int = 10) -> str:
     top = [r for r in rows if r["eligible"]][:n] or rows[:n]
     bars = "".join(
-        f'<div class="bar" title="{_e(r["model"])}"><span class="l">{_e(short_name(r["model"]))}</span>'
+        f'<div class="bar" title="{_e(r["model"])}"><span class="l">{_e(_short(r))}</span>'
         f'<span class="t"><i style="--w:{max(0.0, min(r["score"], 100.0)):.2f}%;--i:{i}"></i></span><b>{r["score"]:.1f}</b></div>'
         for i, r in enumerate(top)
     )
@@ -132,7 +180,8 @@ def _top_bars(rows: list[dict[str, Any]], color: str, n: int = 10) -> str:
 
 
 def _distribution(rows: list[dict[str, Any]], color: str) -> str:
-    scores = sorted(r["score"] for r in rows)
+    # Ranked rows only: partial-coverage rows carry penalties and would drag the distribution down.
+    scores = sorted(r["score"] for r in rows if r["eligible"]) or sorted(r["score"] for r in rows)
     if not scores:
         return ""
     # Zoom the axis onto the populated range so tightly clustered boards stay readable.
@@ -156,6 +205,21 @@ def _distribution(rows: list[dict[str, Any]], color: str) -> str:
             f'<span>median</span></div><div><b>{mean:.1f}</b><span>mean</span></div></div></figure>')
 
 
+def _as_reported(o: dict[str, Any]) -> str:
+    return f"as reported by the source: {o.get('model_id_as_reported', '')}"
+
+
+def _panel(key: str, rows: list[dict[str, Any]], color: str, threshold: Any) -> str:
+    if not any(r["eligible"] for r in rows):
+        notice = ('<div class="card notice reveal"><b>No model is ranked on this board yet.</b> '
+                  f'A model needs results covering at least {_e(threshold)} of the board&rsquo;s weight, and no model '
+                  'appears in enough of its benchmarks. The subcategory views rank models within each area; '
+                  'partial-coverage rows are listed below, unranked.</div>')
+        return notice + _table(key, rows, color)
+    return (f'{_podium(rows, color)}<div class="grid2">{_top_bars(rows, color)}'
+            f'{_distribution(rows, color)}</div>{_table(key, rows, color)}')
+
+
 def _table(key: str, rows: list[dict[str, Any]], color: str) -> str:
     show_cov = len({r["weighted_coverage"] for r in rows}) > 1
     show_src = len({_row_source(r) for r in rows}) > 1
@@ -163,17 +227,21 @@ def _table(key: str, rows: list[dict[str, Any]], color: str) -> str:
     for row in rows:
         rank += row["eligible"]
         evidence = "".join(
-            '<span class="chip">' + _safe_link(
-                o["result_url"], f"{o['benchmark']} {o['normalized']:.1f} · {o['verification_status']}") + "</span>"
+            f'<span class="chip" title="{_e(_as_reported(o))}">' + _safe_link(
+                o["result_url"], f"{o['benchmark']} {o['normalized']:.1f} · {o['verification_status']}"
+                + (f" · best of {o['variants_considered']}: {o['model_id_as_reported']}"
+                   if o.get("variants_considered", 1) > 1 else "")
+            ) + "</span>"
             for o in row["observations"]
         ) + "".join(f'<span class="chip miss">missing {_e(m)}</span>' for m in row["missing"])
         flag = "" if row["eligible"] else ' <span class="badge">unranked</span>'
+        name = row_name(row)
         body.append(
-            f'<tr{"" if row["eligible"] else " class=low"} data-model="{_e(row["model"].lower())}" '
+            f'<tr{"" if row["eligible"] else " class=low"} data-model="{_e(row["model"].lower())} {_e(name.lower())}" '
             f'data-rank="{rank if row["eligible"] else 10 ** 6}" data-score="{row["score"]}" '
-            f'data-coverage="{row["weighted_coverage"]}" data-name="{_e(display_name(row["model"]).lower())}">'
+            f'data-coverage="{row["weighted_coverage"]}" data-name="{_e(name.lower())}">'
             f'<td class="rank">{rank if row["eligible"] else "–"}</td>'
-            f'<td class="model" title="{_e(row["model"])}">{_e(display_name(row["model"]))}{flag}</td>'
+            f'<td class="model" title="{_e(row["model"])}">{_e(name)}{flag}</td>'
             f'<td><div class="score"><b>{row["score"]:.2f}</b><span class="t"><i style="--w:'
             f'{max(0.0, min(row["score"], 100.0)):.2f}%"></i></span></div></td>'
             + (f'<td class="num">{row["weighted_coverage"]:.2f}</td>' if show_cov else "")
@@ -249,7 +317,7 @@ def render_html(snapshot: dict[str, Any]) -> str:
         f'<p class="lede">{_e(method["note"])} Scores are rebuilt from maintainer-published results with full provenance.</p>'
         '<div class="kpis">'
         f'<div class="card kpi reveal"><b data-count="{len(models)}">{len(models)}</b><span>models scored</span></div>'
-        f'<div class="card kpi reveal"><b data-count="{len(use_cases)}">{len(use_cases)}</b><span>use cases</span></div>'
+        f'<div class="card kpi reveal"><b data-count="{len(use_cases)}">{len(use_cases)}</b><span>categories</span></div>'
         f'<div class="card kpi reveal"><b data-count="{len(snapshot["benchmarks"])}">{len(snapshot["benchmarks"])}</b>'
         '<span>benchmarks</span></div>'
         f'<div class="card kpi reveal"><b data-count="{len(sources)}">{len(sources)}</b><span>data sources</span></div>'
@@ -267,12 +335,29 @@ def render_html(snapshot: dict[str, Any]) -> str:
         benches = [b for b in snapshot["benchmarks"].values() if b["use_case"] == key]
         chips = "".join(f'<span class="chip src">{_safe_link(b["docs_url"], b["name"])} &middot; '
                         f'{b["weight"]:.0%}</span>' for b in benches)
+        threshold = method["minimum_weighted_coverage"]
+        subs = uc.get("subcategories") or {}
+        if subs:
+            views = [("all", "Combined", "All subcategories, fixed weights", uc["rows"])] + [
+                (s, v["name"], v.get("description") or ", ".join(
+                    b["name"] for b in benches if b.get("subcategory") == s), v["rows"]) for s, v in subs.items()]
+            default = next((i for i, v in enumerate(views) if any(r["eligible"] for r in v[3])), 0)
+            bar = (f'<div class="subtabs" role="tablist" aria-label="{_e(uc["name"])} views">' + "".join(
+                f'<button class="stab" role="tab" type="button" id="st-{_e(key)}-{_e(s)}" '
+                f'aria-controls="sp-{_e(key)}-{_e(s)}" aria-selected="{"true" if i == default else "false"}"'
+                f'{" data-default" if i == default else ""}>{_e(n)}</button>'
+                for i, (s, n, _, _) in enumerate(views)) + "</div>")
+            body = bar + "".join(
+                f'<section class="subpanel" id="sp-{_e(key)}-{_e(s)}" role="tabpanel" aria-labelledby="st-{_e(key)}-{_e(s)}">'
+                f'<p class="sub subdesc">{_e(d)}</p>{_panel(f"{key}-{s}", r, color, threshold)}</section>'
+                for s, n, d, r in views)
+        else:
+            body = _panel(key, uc["rows"], color, threshold)
         p.append(
-            f'<article class="board" id="uc-{_e(key)}" role="tabpanel" aria-labelledby="tab-{_e(key)}">'
+            f'<article class="board" id="uc-{_e(key)}" role="tabpanel" aria-labelledby="tab-{_e(key)}" style="--c:{color}">'
             f'<div class="board-head"><div><h2>{_e(uc["name"])}</h2>'
             f'<p class="sub" style="margin:0">{_e(uc.get("description") or "")}</p></div><div class="chips">{chips}</div></div>'
-            f'{_podium(uc["rows"], color)}<div class="grid2">{_top_bars(uc["rows"], color)}'
-            f'{_distribution(uc["rows"], color)}</div>{_table(key, uc["rows"], color)}</article>'
+            f'{body}</article>'
         )
     p.append("</section>")
 
@@ -311,7 +396,8 @@ def render_html(snapshot: dict[str, Any]) -> str:
     p.append("</tbody></table></div></div></section>")
 
     p.append('<section id="method" class="method"><h2>Methodology</h2>'
-             f'<p class="note">{_e(method["meaning"])}</p><p>{_e(method["formula"])}</p><p>{_e(method["ranking"])}</p>'
+             f'<p class="note">{_e(method["meaning"])}</p><p>{_e(method["formula"])}</p>'
+             f'<p>{_e(method.get("matching", ""))}</p><p>{_e(method["ranking"])}</p>'
              f'<p>Method version {_e(method["version"])}. Unreported results score {_e(method["missing_score_penalty"])}; '
              f'eligibility threshold {_e(method["minimum_weighted_coverage"])}.</p><h3>Benchmarks</h3>')
     for key, b in snapshot["benchmarks"].items():
@@ -329,9 +415,8 @@ def render_html(snapshot: dict[str, Any]) -> str:
         f'<code>{_e(meta["config_hash"][:12])}</code> &middot; revision <code>{_e(str(meta["app_revision"])[:12])}</code> '
         '&middot; <a href="data/latest.json">latest.json</a></p>'
         "<p>Source revisions: " + _e(", ".join(f"{k}={v}" for k, v in sorted(revisions.items()))) + "</p>"
-        '<p>Registry data courtesy of <a href="https://www.codesota.com">CodeSOTA</a> (CC BY 4.0); hallucination data from '
-        '<a href="https://github.com/vectara/hallucination-leaderboard">Vectara Hallucination Leaderboard</a> (Apache-2.0); '
-        'pushback data from <a href="https://github.com/petergpt/bullshit-benchmark">BullshitBench</a> (MIT), where used.</p>'
+        "<p>" + "; ".join(text for pred, text in ATTRIBUTIONS if any(pred(b) for b in snapshot["benchmarks"].values()))
+        + ".</p>"
         f"</div></footer><script>{site_assets.JS}</script></body></html>"
     )
     return "\n".join(p)

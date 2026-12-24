@@ -39,14 +39,14 @@ class RawScore:
     result_url: str | None
 
 
-def http_get_text(
+def http_get_bytes(
     url: str,
     headers: dict[str, str] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     opener: Callable[..., Any] = urllib.request.urlopen,
     accept: str = "application/json",
-) -> str:
-    """GET text with bounded retries on transient errors and HTTP 429."""
+) -> bytes:
+    """GET a body with bounded retries on transient errors and HTTP 429."""
     if not url.startswith("https://"):
         raise SourceError(f"refusing non-https URL: {url}")
     req = urllib.request.Request(url, headers={"Accept": accept, **(headers or {})})
@@ -57,15 +57,13 @@ def http_get_text(
                 body = resp.read(MAX_BYTES + 1)
             if len(body) > MAX_BYTES:
                 raise SourceError(f"response too large: {url}")
-            return body.decode("utf-8")
+            return body
         except urllib.error.HTTPError as e:
             if e.code != 429 and e.code < 500:
                 raise SourceError(f"HTTP {e.code} from {url}") from e
             retry_after = e.headers.get("Retry-After") if e.headers else None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            last = e
-        except UnicodeDecodeError as e:
-            raise SourceError(f"response from {url} is not UTF-8") from e
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            pass
         if attempt == MAX_ATTEMPTS - 1:
             raise SourceError(f"giving up on {url} after {MAX_ATTEMPTS} attempts")
         delay = min(2 ** attempt, 30) + random.random()
@@ -73,6 +71,13 @@ def http_get_text(
             delay = max(delay, min(int(retry_after), 120))
         sleep(delay)
     raise SourceError(f"unreachable: {url}")
+
+
+def http_get_text(url: str, headers: dict[str, str] | None = None, **kwargs: Any) -> str:
+    try:
+        return http_get_bytes(url, headers, **kwargs).decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SourceError(f"response from {url} is not UTF-8") from e
 
 
 def http_get_json(url: str, headers: dict[str, str] | None = None, **kwargs: Any) -> Any:
