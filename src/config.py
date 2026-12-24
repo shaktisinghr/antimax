@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,7 +10,10 @@ from typing import Any
 
 import yaml
 
-KNOWN_SOURCES = {"huggingface", "codesota", "export"}
+KNOWN_SOURCES = {"huggingface", "codesota", "export", "github", "hf_results"}
+REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
+REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+FIELD_PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 EXPORT_FORMATS = {"json", "csv"}
 SCALES = {"fraction", "percent", "bounded"}
 DIRECTIONS = {"higher_is_better", "lower_is_better"}
@@ -43,6 +47,11 @@ class Benchmark:
     export_url: str | None = None
     export_format: str | None = None
     artifact_version: str | None = None
+    repo: str | None = None
+    ref: str | None = None
+    path: str | None = None
+    model_field: str | None = None
+    value_field: str | None = None
 
 
 @dataclass(frozen=True)
@@ -179,6 +188,27 @@ def _parse_benchmark(key: str, use_case: str, b: dict[str, Any], sources: dict) 
         artifact_version = b.get("artifact_version")
         if not isinstance(artifact_version, str) or not artifact_version:
             raise ConfigError(f"{where}: artifact_version (commit/tag/version) is required")
+    repo = ref = path = model_field = value_field = None
+    if source == "github":
+        repo, ref, path = b.get("repo"), b.get("ref", "main"), b.get("path")
+        if not isinstance(repo, str) or not REPO_ID.fullmatch(repo):
+            raise ConfigError(f"{where}: repo must be 'owner/name'")
+        if not isinstance(ref, str) or not REF.fullmatch(ref) or ".." in ref:
+            raise ConfigError(f"{where}: ref must be a branch, tag, or commit")
+        if (not isinstance(path, str) or not path or path.startswith("/")
+                or ".." in path.split("/") or path.endswith((".html", ".htm"))):
+            raise ConfigError(f"{where}: path must be a relative JSON/CSV file path")
+        export_format = b.get("export_format")
+        if export_format not in EXPORT_FORMATS:
+            raise ConfigError(f"{where}: export_format must be one of {sorted(EXPORT_FORMATS)}")
+        model_field = b.get("model_field", "model_id")
+    if source == "hf_results" and not REPO_ID.fullmatch(b["dataset_id"]):
+        raise ConfigError(f"{where}: dataset_id must be 'owner/name'")
+    if source in ("github", "hf_results"):
+        value_field = b.get("value_field", "value")
+        for name, value in (("model_field", model_field), ("value_field", value_field)):
+            if value is not None and (not isinstance(value, str) or not FIELD_PATH.fullmatch(value)):
+                raise ConfigError(f"{where}: {name} must be a field name or dotted path")
     if deprecated and enabled:
         raise ConfigError(f"{where}: deprecated benchmarks must be disabled")
     if enabled and not sources.get(source, {}).get("enabled", False):
@@ -191,6 +221,7 @@ def _parse_benchmark(key: str, use_case: str, b: dict[str, Any], sources: dict) 
         protocol=b.get("protocol"), docs_url=b.get("docs_url"),
         deprecated=deprecated, replaced_by=replaced_by,
         export_url=export_url, export_format=export_format, artifact_version=artifact_version,
+        repo=repo, ref=ref, path=path, model_field=model_field, value_field=value_field,
     )
 
 

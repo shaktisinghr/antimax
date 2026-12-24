@@ -19,7 +19,7 @@ from .base import Cache, RawScore, SourceError, http_get_text
 REQUIRED = ("model_id", "value")
 
 
-def _rows(text: str, fmt: str, key: str) -> list[dict]:
+def _rows(text: str, fmt: str, key: str, required: tuple[str, ...] = REQUIRED) -> list[dict]:
     if fmt == "json":
         try:
             rows = json.loads(text)
@@ -29,7 +29,7 @@ def _rows(text: str, fmt: str, key: str) -> list[dict]:
             raise SourceError(f"{key}: JSON export is not a list")
         return rows
     reader = csv.DictReader(io.StringIO(text))
-    missing = [c for c in REQUIRED if c not in (reader.fieldnames or [])]
+    missing = [c for c in required if c not in (reader.fieldnames or [])]
     if missing:
         raise SourceError(f"{key}: CSV export is missing columns {missing}")
     try:

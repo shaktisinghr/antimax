@@ -2,6 +2,7 @@ import io
 import json
 import re
 import urllib.error
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ import yaml
 from src import main as app
 from src import history, render, scoring, summary
 from src.config import ConfigError, load_config, parse_config
-from src.sources import codesota, export, huggingface
+from src.sources import codesota, export, github_file, hf_results, huggingface
 from src.sources.base import Cache, RawScore, SourceError, http_get_json, http_get_text
 
 FIX = Path(__file__).parent / "fixtures"
@@ -44,8 +45,9 @@ def raw(model, bench, value, status="verified"):
 def test_shipped_config_valid_and_enables_verified_mapping():
     c = load_config("config.yaml")
     b = c.enabled_benchmarks()
-    assert [x.key for x in b] == ["agentic_coding"]
-    assert b[0].require_verified and b[0].protocol and b[0].docs_url
+    assert [x.key for x in b] == ["agentic_coding", "vectara_hhem", "bullshit_bench"]
+    assert all(x.protocol and x.docs_url for x in b)
+    assert b[0].require_verified
 
 
 def test_deprecation_metadata_validated():
@@ -189,7 +191,8 @@ def test_render_escapes_and_matches_json(tmp_path):
     snap = render.build_snapshot(c, scores, meta)
     render.write_site(snap, tmp_path)
     page = (tmp_path / "index.html").read_text()
-    assert "<script>" not in page and "&lt;script&gt;" in page
+    assert "<script>alert" not in page and "&lt;script&gt;alert" in page
+    assert page.count("<script>") == 2   # only the site's own theme and UI scripts
     assert json.loads((tmp_path / "data" / "latest.json").read_text()) == snap
 
 
@@ -404,6 +407,93 @@ def test_export_adapter_rejects_bad_input_and_hosts():
                           "use_cases": {"uc": {"benchmarks": {"a": BENCH(**{
                               "source": "export", "export_url": "https://data.example.com/r.csv",
                               "export_format": "csv", "artifact_version": "v1", **bad})}}}})
+
+
+SHA = "a" * 40
+
+
+def github_bench(**over):
+    return parse_config({
+        "sources": {"github": {"enabled": True}},
+        "use_cases": {"uc": {"benchmarks": {"a": BENCH(**{
+            "source": "github", "weight": 1, "repo": "o/r", "path": "data/board.csv",
+            "export_format": "csv", "model_field": "model", "value_field": "avg_score",
+            "score": {"scale": "bounded", "direction": "higher_is_better", "min": 0, "max": 2}, **over})}}},
+    }).benchmarks["a"]
+
+
+def test_github_file_pins_commit_and_maps_columns(tmp_path):
+    b = github_bench()
+    calls = []
+
+    def get_json(url, headers=None):
+        calls.append(url)
+        return {"sha": SHA}
+
+    def get_text(url, accept):
+        calls.append(url)
+        return "rank,model,avg_score\n1,org/m@reasoning=high,1.9\n2,org/m@reasoning=none,0.5\n"
+
+    rev, rows = github_file.fetch(b, "t", get_json=get_json, get_text=get_text, cache=Cache(tmp_path))
+    assert rev == SHA and calls[1] == f"https://raw.githubusercontent.com/o/r/{SHA}/data/board.csv"
+    assert [(r.model_id, r.raw_value) for r in rows] == [("org/m@reasoning=high", 1.9), ("org/m@reasoning=none", 0.5)]
+    assert rows[0].result_url == f"https://github.com/o/r/blob/{SHA}/data/board.csv"
+    assert scoring.normalize(rows[0].raw_value, b) == pytest.approx(95)
+    github_file.fetch(b, "t", get_json=get_json, get_text=lambda *a, **k: pytest.fail("refetched"), cache=Cache(tmp_path))
+    for text in ("model,other\nm,1\n", "model,avg_score\nm,x\n", "model,avg_score\nm,1\nm,2\n", "model,avg_score\n"):
+        with pytest.raises(SourceError):
+            github_file.parse(text, b, SHA, "t")
+
+
+def test_github_file_config_rejects_unsafe_paths_and_repos():
+    for bad in ({"path": "../secrets.csv"}, {"path": "/abs.csv"}, {"path": "board.html"},
+                {"repo": "not-a-repo"}, {"export_format": "html"}, {"value_field": "a b"}):
+        with pytest.raises(ConfigError):
+            github_bench(**bad)
+
+
+def test_hf_results_uses_latest_file_per_model_at_pinned_sha():
+    b = parse_config({
+        "sources": {"hf_results": {"enabled": True}},
+        "use_cases": {"uc": {"benchmarks": {"a": BENCH(
+            source="hf_results", weight=1, dataset_id="v/results", metric="fcr",
+            value_field="results.fcr.fcr", score={"scale": "percent", "direction": "higher_is_better"})}}},
+    }).benchmarks["a"]
+    files = {
+        "org/m1/results_2026-01-01 00:00:00.json": 90.0,
+        "org/m1/results_2026-02-01 00:00:00.json": 95.5,
+        "org/m 2/results_2026-03-01 00:00:00.json": 80.0,
+    }
+    siblings = [{"rfilename": f} for f in [*files, "README.md", "org/m1/notes.json"]]
+
+    def get(url, headers=None):
+        if url.endswith("/api/datasets/v/results"):
+            return {"sha": SHA, "siblings": siblings}
+        assert f"/resolve/{SHA}/" in url and " " not in url
+        path = urllib.parse.unquote(url.split(f"/resolve/{SHA}/")[1])
+        return {"results": {"fcr": {"fcr": files[path]}}}
+
+    rev, rows = hf_results.fetch(b, {}, "t", get=get)
+    assert rev == SHA
+    assert [(r.model_id, r.raw_value, r.evaluation_date) for r in rows] == [
+        ("org/m 2", 80.0, "2026-03-01"), ("org/m1", 95.5, "2026-02-01")]
+    with pytest.raises(SourceError):
+        hf_results.fetch(b, {}, "t", get=lambda url, headers=None: {"sha": SHA, "siblings": siblings}
+                         if "/api/" in url else {"results": {}})
+
+
+def test_render_strips_source_prefix_and_lists_every_use_case(tmp_path):
+    c = parse_config({
+        "sources": {"huggingface": {"enabled": True}},
+        "use_cases": {k: {"name": k.upper(), "description": f"about {k}", "benchmarks": {f"{k}_b": BENCH(weight=1)}}
+                      for k in ("one", "two")},
+    })
+    scores = scoring.score_run(c, [raw("org/model-x", "one_b", 0.8), raw("org/model-y", "two_b", 0.4)])
+    meta = {"run_id": "r", "generated_at": "2026-01-01T00:00:00Z", "config_hash": "h" * 64,
+            "source_revisions": {}, "app_revision": "x"}
+    page = render.render_html(render.build_snapshot(c, scores, meta))
+    assert 'id="uc-one"' in page and 'id="uc-two"' in page and "about two" in page
+    assert ">org/model-x<" in page and 'title="huggingface:org/model-x"' in page
 
 
 def run_config(path, weight_split=False, penalty=0):
