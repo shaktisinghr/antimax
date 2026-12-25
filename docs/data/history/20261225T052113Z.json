@@ -1,0 +1,601 @@
+{
+  "changes": [],
+  "definitions": {
+    "aliases": {},
+    "aliases_hash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "benchmarks": {
+      "arena_agent": {
+        "archive_member": null,
+        "dataset_id": "lmarena-ai/leaderboard-dataset",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "score",
+        "min": null,
+        "model_field": "model_name",
+        "path": "agent/latest-00000-of-00001.parquet",
+        "protocol": "LMArena Agent overall; relative task-outcome effect estimated from real agent sessions",
+        "replaced_by": null,
+        "repo": "lmarena-ai/leaderboard-dataset",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "category": "overall"
+        },
+        "rows_field": null,
+        "scale": "relative",
+        "source": "hf_file",
+        "subcategory": "backend",
+        "task_id": null,
+        "use_case": "coding",
+        "value_field": "score",
+        "weight": 0.333
+      },
+      "arena_image_edit": {
+        "archive_member": null,
+        "dataset_id": "lmarena-ai/leaderboard-dataset",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "rating",
+        "min": null,
+        "model_field": "model_name",
+        "path": "image_edit/latest-00000-of-00001.parquet",
+        "protocol": "LMArena Image Edit overall; Bradley-Terry rating from blind human pairwise votes",
+        "replaced_by": null,
+        "repo": "lmarena-ai/leaderboard-dataset",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "category": "overall"
+        },
+        "rows_field": null,
+        "scale": "relative",
+        "source": "hf_file",
+        "subcategory": "image",
+        "task_id": null,
+        "use_case": "visual",
+        "value_field": "rating",
+        "weight": 0.1665
+      },
+      "arena_image_to_video": {
+        "archive_member": null,
+        "dataset_id": "lmarena-ai/leaderboard-dataset",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "rating",
+        "min": null,
+        "model_field": "model_name",
+        "path": "image_to_video/latest-00000-of-00001.parquet",
+        "protocol": "LMArena Image-to-Video overall; Bradley-Terry rating from blind human pairwise votes",
+        "replaced_by": null,
+        "repo": "lmarena-ai/leaderboard-dataset",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "category": "overall"
+        },
+        "rows_field": null,
+        "scale": "relative",
+        "source": "hf_file",
+        "subcategory": "video",
+        "task_id": null,
+        "use_case": "visual",
+        "value_field": "rating",
+        "weight": 0.111
+      },
+      "arena_text_to_image": {
+        "archive_member": null,
+        "dataset_id": "lmarena-ai/leaderboard-dataset",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "rating",
+        "min": null,
+        "model_field": "model_name",
+        "path": "text_to_image/latest-00000-of-00001.parquet",
+        "protocol": "LMArena Text-to-Image overall; Bradley-Terry rating from blind human pairwise votes",
+        "replaced_by": null,
+        "repo": "lmarena-ai/leaderboard-dataset",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "category": "overall"
+        },
+        "rows_field": null,
+        "scale": "relative",
+        "source": "hf_file",
+        "subcategory": "image",
+        "task_id": null,
+        "use_case": "visual",
+        "value_field": "rating",
+        "weight": 0.1665
+      },
+      "arena_text_to_video": {
+        "archive_member": null,
+        "dataset_id": "lmarena-ai/leaderboard-dataset",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "rating",
+        "min": null,
+        "model_field": "model_name",
+        "path": "text_to_video/latest-00000-of-00001.parquet",
+        "protocol": "LMArena Text-to-Video overall; Bradley-Terry rating from blind human pairwise votes",
+        "replaced_by": null,
+        "repo": "lmarena-ai/leaderboard-dataset",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "category": "overall"
+        },
+        "rows_field": null,
+        "scale": "relative",
+        "source": "hf_file",
+        "subcategory": "video",
+        "task_id": null,
+        "use_case": "visual",
+        "value_field": "rating",
+        "weight": 0.111
+      },
+      "arena_tool_hallucination": {
+        "archive_member": null,
+        "dataset_id": "lmarena-ai/leaderboard-dataset",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "score",
+        "min": null,
+        "model_field": "model_name",
+        "path": "agent_tool_hallucination/latest-00000-of-00001.parquet",
+        "protocol": "LMArena Agent tool hallucination overall; higher scores indicate fewer calls to non-existent tools",
+        "replaced_by": null,
+        "repo": "lmarena-ai/leaderboard-dataset",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "category": "overall"
+        },
+        "rows_field": null,
+        "scale": "relative",
+        "source": "hf_file",
+        "subcategory": "non_fabrication",
+        "task_id": null,
+        "use_case": "hallucination",
+        "value_field": "score",
+        "weight": 0.334
+      },
+      "arena_video_edit": {
+        "archive_member": null,
+        "dataset_id": "lmarena-ai/leaderboard-dataset",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "rating",
+        "min": null,
+        "model_field": "model_name",
+        "path": "video_edit/latest-00000-of-00001.parquet",
+        "protocol": "LMArena Video Edit overall; Bradley-Terry rating from blind human pairwise votes",
+        "replaced_by": null,
+        "repo": "lmarena-ai/leaderboard-dataset",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "category": "overall"
+        },
+        "rows_field": null,
+        "scale": "relative",
+        "source": "hf_file",
+        "subcategory": "video",
+        "task_id": null,
+        "use_case": "visual",
+        "value_field": "rating",
+        "weight": 0.111
+      },
+      "arena_webdev": {
+        "archive_member": null,
+        "dataset_id": "lmarena-ai/leaderboard-dataset",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "rating",
+        "min": null,
+        "model_field": "model_name",
+        "path": "webdev/latest-00000-of-00001.parquet",
+        "protocol": "LMArena WebDev overall category; Bradley-Terry rating from blind human pairwise votes",
+        "replaced_by": null,
+        "repo": "lmarena-ai/leaderboard-dataset",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "category": "overall"
+        },
+        "rows_field": null,
+        "scale": "relative",
+        "source": "hf_file",
+        "subcategory": "frontend",
+        "task_id": null,
+        "use_case": "coding",
+        "value_field": "rating",
+        "weight": 0.333
+      },
+      "bullshit_bench": {
+        "archive_member": null,
+        "dataset_id": "petergpt/bullshit-benchmark",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "MIT",
+        "max": 2.0,
+        "metric": "avg_score",
+        "min": 0.0,
+        "model_field": "model",
+        "path": "data/latest/leaderboard.csv",
+        "protocol": "BullshitBench nonsense-question set, judge-panel mean score per response (0-2)",
+        "replaced_by": null,
+        "repo": "petergpt/bullshit-benchmark",
+        "repo_type": null,
+        "require_verified": false,
+        "row_filter": {},
+        "rows_field": null,
+        "scale": "bounded",
+        "source": "github",
+        "subcategory": "pushback",
+        "task_id": null,
+        "use_case": "hallucination",
+        "value_field": "avg_score",
+        "weight": 0.333
+      },
+      "gamebench": {
+        "archive_member": null,
+        "dataset_id": "DuelLab/gamebench-2-results",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "CC BY 4.0",
+        "max": null,
+        "metric": "score",
+        "min": null,
+        "model_field": "model_display_name",
+        "path": "leaderboard/overall.json",
+        "protocol": "GameBench 2 overall; relative expected points across the game suite, eligible rows only",
+        "replaced_by": null,
+        "repo": "DuelLab/gamebench-2-results",
+        "repo_type": "dataset",
+        "require_verified": false,
+        "row_filter": {
+          "eligibility_flag": true
+        },
+        "rows_field": "rows",
+        "scale": "percent",
+        "source": "hf_file",
+        "subcategory": "gaming",
+        "task_id": null,
+        "use_case": "coding",
+        "value_field": "score",
+        "weight": 0.334
+      },
+      "hi3deval": {
+        "archive_member": null,
+        "dataset_id": "3DTopia/3DGen-Leaderboard",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "MIT",
+        "max": 22.0,
+        "metric": "overall",
+        "min": 0.0,
+        "model_field": "Method",
+        "path": "leaderboards/object_hi3deval.csv",
+        "protocol": "Hi3DEval object-level overall score (geometry, texture, coherence and prompt alignment)",
+        "replaced_by": null,
+        "repo": "3DTopia/3DGen-Leaderboard",
+        "repo_type": "space",
+        "require_verified": false,
+        "row_filter": {},
+        "rows_field": null,
+        "scale": "bounded",
+        "source": "hf_file",
+        "subcategory": "three_d",
+        "task_id": null,
+        "use_case": "visual",
+        "value_field": "Overall",
+        "weight": 0.334
+      },
+      "vectara_hhem": {
+        "archive_member": null,
+        "dataset_id": "vectara/results",
+        "date_field": null,
+        "deprecated": false,
+        "direction": "higher_is_better",
+        "enabled": true,
+        "license": "Apache-2.0",
+        "max": null,
+        "metric": "factual_consistency_rate",
+        "min": null,
+        "model_field": null,
+        "path": null,
+        "protocol": "Vectara HHEM grounded summarization; factual consistency rate (100 - hallucination rate); answer rate not included",
+        "replaced_by": null,
+        "repo": null,
+        "repo_type": null,
+        "require_verified": false,
+        "row_filter": {},
+        "rows_field": null,
+        "scale": "percent",
+        "source": "hf_results",
+        "subcategory": "grounded",
+        "task_id": null,
+        "use_case": "hallucination",
+        "value_field": "results.factual_consistency_rate.factual_consistency_rate",
+        "weight": 0.333
+      }
+    },
+    "method_version": "1",
+    "min_watchlist_benchmarks": 2,
+    "minimum_weighted_coverage": 0.8,
+    "missing_score_penalty": 0.0,
+    "model_matching": "normalized",
+    "release_stage": "alpha",
+    "retention_days": 730
+  },
+  "epoch": 1,
+  "generated_at": "2026-12-25T05:21:13Z",
+  "run_id": "20261225T052113Z",
+  "scores": {
+    "coding": {
+      "beam-1.0-501b-a23b": {
+        "eligible": true,
+        "score": 37.1807
+      },
+      "claude-fable-5": {
+        "eligible": true,
+        "score": 63.1179
+      },
+      "claude-fable-5.1": {
+        "eligible": true,
+        "score": 78.2037
+      },
+      "claude-fable-5.2": {
+        "eligible": true,
+        "score": 93.6137
+      },
+      "claude-haiku-5.5": {
+        "eligible": true,
+        "score": 54.9626
+      },
+      "claude-opus-5": {
+        "eligible": true,
+        "score": 69.6523
+      },
+      "claude-opus-5.5": {
+        "eligible": true,
+        "score": 88.2419
+      },
+      "claude-sonnet-5": {
+        "eligible": true,
+        "score": 49.1293
+      },
+      "claude-sonnet-5.5": {
+        "eligible": true,
+        "score": 72.4529
+      },
+      "deepseek-v4.1-flash": {
+        "eligible": true,
+        "score": 60.3203
+      },
+      "gemini-3.1-pro-preview": {
+        "eligible": true,
+        "score": 39.6948
+      },
+      "gemini-3.8-flash": {
+        "eligible": true,
+        "score": 55.4707
+      },
+      "gemini-4-argon": {
+        "eligible": true,
+        "score": 72.8024
+      },
+      "gemini-4-carbon": {
+        "eligible": true,
+        "score": 82.9694
+      },
+      "gemini-4-hydrogen": {
+        "eligible": true,
+        "score": 74.1459
+      },
+      "gemini-4-neon": {
+        "eligible": true,
+        "score": 84.6569
+      },
+      "glm-5.2": {
+        "eligible": true,
+        "score": 49.6427
+      },
+      "glm-5.3": {
+        "eligible": true,
+        "score": 59.3937
+      },
+      "glm-5.3-flash": {
+        "eligible": true,
+        "score": 53.0711
+      },
+      "glm-5.4": {
+        "eligible": true,
+        "score": 60.2862
+      },
+      "gpt-5.6-sol": {
+        "eligible": true,
+        "score": 61.3384
+      },
+      "gpt-5.6-terra": {
+        "eligible": true,
+        "score": 46.5444
+      },
+      "gpt-6-astra": {
+        "eligible": true,
+        "score": 79.9947
+      },
+      "gpt-6-luna": {
+        "eligible": true,
+        "score": 50.6014
+      },
+      "gpt-6-sol": {
+        "eligible": true,
+        "score": 67.1033
+      },
+      "gpt-6.1-sol": {
+        "eligible": true,
+        "score": 76.9784
+      },
+      "gpt-6.1-terra": {
+        "eligible": true,
+        "score": 73.7858
+      },
+      "gpt-6.2-astra": {
+        "eligible": true,
+        "score": 81.7627
+      },
+      "gpt-6.2-sol": {
+        "eligible": true,
+        "score": 78.865
+      },
+      "gpt-6.3-astra": {
+        "eligible": true,
+        "score": 95.4619
+      },
+      "grok-4.6": {
+        "eligible": true,
+        "score": 55.4706
+      },
+      "grok-4.7": {
+        "eligible": true,
+        "score": 58.9604
+      },
+      "hy3": {
+        "eligible": true,
+        "score": 38.9133
+      },
+      "hy4": {
+        "eligible": true,
+        "score": 56.8828
+      },
+      "inkling": {
+        "eligible": true,
+        "score": 21.9119
+      },
+      "inkling-2-mini": {
+        "eligible": true,
+        "score": 41.3616
+      },
+      "inkling-2-small": {
+        "eligible": true,
+        "score": 51.9957
+      },
+      "inkling-small": {
+        "eligible": true,
+        "score": 22.4072
+      },
+      "kimi-k3": {
+        "eligible": true,
+        "score": 54.2294
+      },
+      "kimi-k3.1-pro": {
+        "eligible": true,
+        "score": 68.2743
+      },
+      "minimax-m4": {
+        "eligible": true,
+        "score": 67.1662
+      },
+      "mistral-large-4": {
+        "eligible": true,
+        "score": 47.3262
+      },
+      "muse-spark-1.2": {
+        "eligible": true,
+        "score": 44.7095
+      },
+      "muse-spark-1.3": {
+        "eligible": true,
+        "score": 57.9164
+      },
+      "muse-wonder": {
+        "eligible": true,
+        "score": 60.4537
+      },
+      "qwen3.8-max": {
+        "eligible": true,
+        "score": 55.2179
+      },
+      "qwen4-max": {
+        "eligible": true,
+        "score": 67.4076
+      }
+    },
+    "hallucination": {
+      "claude-opus-5.5": {
+        "eligible": true,
+        "score": 85.1446
+      },
+      "deepseek-v4.1-flash": {
+        "eligible": true,
+        "score": 82.4129
+      },
+      "gemini-3.1-pro-preview": {
+        "eligible": true,
+        "score": 65.3931
+      },
+      "glm-5.2": {
+        "eligible": true,
+        "score": 72.041
+      },
+      "gpt-5.6-sol": {
+        "eligible": true,
+        "score": 77.8089
+      },
+      "gpt-6-astra": {
+        "eligible": true,
+        "score": 85.701
+      },
+      "gpt-6-sol": {
+        "eligible": true,
+        "score": 83.9608
+      },
+      "minimax-m3": {
+        "eligible": true,
+        "score": 78.8889
+      }
+    },
+    "visual": {}
+  },
+  "version_break": false
+}
