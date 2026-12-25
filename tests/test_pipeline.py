@@ -38,9 +38,9 @@ def cfg(benchmarks=None, **system):
     })
 
 
-def raw(model, bench, value, status="verified"):
+def raw(model, bench, value, status="verified", evaluation_date=None):
     return RawScore("huggingface", f"{bench}:{model}", "rev", "now", model, bench, "x/y", None,
-                    "accuracy", value, "fraction", None, status, None, "https://example.com/r")
+                    "accuracy", value, "fraction", evaluation_date, status, None, "https://example.com/r")
 
 
 def test_shipped_config_valid_and_enables_verified_mapping():
@@ -48,8 +48,18 @@ def test_shipped_config_valid_and_enables_verified_mapping():
     b = c.enabled_benchmarks()
     assert list(c.use_cases) == ["coding", "visual", "hallucination"]
     assert c.model_matching == "normalized"
-    assert {x.key for x in c.enabled_benchmarks("hallucination")} == {"vectara_hhem", "bullshit_bench"}
-    assert all(x.protocol and x.docs_url and x.subcategory for x in b)
+    assert c.retention_days == 730
+    assert c.min_watchlist_benchmarks == 2
+    assert {x.key for x in c.enabled_benchmarks("coding")} == {"arena_webdev", "arena_agent", "gamebench"}
+    assert {x.key for x in c.enabled_benchmarks("visual")} == {
+        "arena_text_to_image", "arena_image_edit",
+        "arena_text_to_video", "arena_image_to_video", "arena_video_edit",
+        "hi3deval",
+    }
+    assert {x.key for x in c.enabled_benchmarks("hallucination")} == {
+        "vectara_hhem", "bullshit_bench", "arena_tool_hallucination"
+    }
+    assert all(x.protocol and x.docs_url and x.subcategory and x.license for x in b)
     for uc in c.use_cases:
         assert {x.subcategory for x in c.enabled_benchmarks(uc)} == set(c.use_cases[uc]["subcategories"])
 
@@ -676,6 +686,18 @@ def test_history_fails_closed_on_corrupt_or_duplicate_records(tmp_path):
         history.build_record(c, {}, {"run_id": "r1", "generated_at": "t"}, [rec])
 
 
+def test_alpha_stage_suppresses_epochs_until_stable():
+    meta = lambda rid: {"run_id": rid, "generated_at": "t"}  # noqa: E731
+    first = history.build_record(cfg(release_stage="alpha"), {}, meta("r1"), [])
+    changed = history.build_record(cfg(release_stage="alpha", missing_score_penalty=10), {}, meta("r2"), [first])
+    assert (changed["epoch"], changed["version_break"], changed["changes"]) == (1, False, [])
+    stable = history.build_record(cfg(missing_score_penalty=10), {}, meta("r3"), [first, changed])
+    assert stable["epoch"] == 2 and stable["version_break"]
+    assert "release_stage changed: 'alpha' -> 'stable'" in stable["changes"]
+    with pytest.raises(ConfigError):
+        cfg(release_stage="beta")
+
+
 def test_alias_and_benchmark_changes_are_version_breaks():
     a, b = cfg({"a": BENCH(weight=1)}), cfg({"a": BENCH(weight=1), "b": BENCH(weight=0.5, enabled=False)})
     assert history.diff(history.definitions(a), history.definitions(b)) == []   # disabled adds nothing
@@ -724,14 +746,199 @@ def test_pages_workflow_publishes_default_branch_pushes_without_history_loop():
     workflow = yaml.load((root / ".github" / "workflows" / "refresh.yml").read_text(),
                          Loader=yaml.BaseLoader)
     assert workflow["on"]["push"]["paths-ignore"] == ["docs/data/history/**"]
+    assert workflow["on"]["push"]["branches"] == ["main"]
+    assert workflow["on"]["pull_request"]["paths-ignore"] == ["docs/data/history/**"]
     assert "schedule" in workflow["on"] and "workflow_dispatch" in workflow["on"]
     default_branch = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
-    assert workflow["jobs"]["build"]["if"] == f"github.event_name != 'push' || {default_branch}"
+    test_job = workflow["jobs"]["test"]
+    test_runs = "\n".join(step.get("run", "") for step in test_job["steps"])
+    assert "if" not in test_job and "pytest" in test_runs and "src.main" not in test_runs   # offline only
+    assert workflow["jobs"]["build"]["needs"] == "test"
+    assert "if" not in workflow["jobs"]["build"]          # pull requests build too
     assert workflow["jobs"]["deploy"]["if"] == default_branch
     assert workflow["jobs"]["persist-history"]["if"] == default_branch
     build_steps = workflow["jobs"]["build"]["steps"]
     assert not any(step.get("uses", "").startswith("actions/configure-pages@") for step in build_steps)
+    assert any("src.main" in step.get("run", "") for step in build_steps)
     artifact = next(step for step in build_steps if step.get("uses", "").startswith("actions/upload-pages-artifact@"))
     assert artifact["with"]["path"] == "build/site"
+    uploads = [step for step in build_steps if step.get("uses", "").startswith(("actions/upload-pages-artifact@",
+                                                                                  "actions/upload-artifact@"))]
+    assert uploads and all(step["if"] == "github.event_name != 'pull_request'" for step in uploads)
     deploy_actions = [step["uses"].split("@")[0] for step in workflow["jobs"]["deploy"]["steps"] if "uses" in step]
     assert deploy_actions.index("actions/configure-pages") < deploy_actions.index("actions/deploy-pages")
+    persist_runs = "\n".join(step.get("run", "") for step in workflow["jobs"]["persist-history"]["steps"])
+    assert "rm -f docs/data/history/*.json" in persist_runs and "git add -A docs/data/history" in persist_runs
+
+
+def test_config_validates_retention_and_watchlist_settings():
+    for bad in ({"retention_days": 0}, {"retention_days": -5}, {"retention_days": True},
+                {"min_watchlist_benchmarks": 0}, {"min_watchlist_benchmarks": False}):
+        with pytest.raises(ConfigError):
+            cfg(**bad)
+
+
+def test_rolling_alias_exclusion_and_observation_cutoff():
+    from datetime import datetime, timezone
+    from src.models import is_rolling_alias
+
+    assert is_rolling_alias("chatgpt-image-latest")
+    assert is_rolling_alias("openai/gpt-4o-latest")
+    assert not is_rolling_alias("claude-opus-5.5")
+    assert not is_rolling_alias("gpt-6.3-astra")
+
+    c = cfg({"a": BENCH(weight=1)}, model_matching="normalized", retention_days=730)
+    now = datetime(2026, 12, 25, tzinfo=timezone.utc)
+    rows = scoring.score_run(c, [
+        raw("claude-opus-5.5", "a", 0.9, evaluation_date="2026-06-01"),
+        raw("old-model-1.0", "a", 0.95, evaluation_date="2024-01-01"),
+        raw("chatgpt-image-latest", "a", 0.99, evaluation_date="2026-12-01"),
+    ], now=now)["uc"]
+    assert [r["model"] for r in rows] == ["claude-opus-5.5"]
+
+
+def test_long_tail_pruning_preserves_single_benchmark_subcategories():
+    c = parse_config({
+        "system": {
+            "minimum_weighted_coverage": 0.8,
+            "model_matching": "normalized",
+            "min_watchlist_benchmarks": 2,
+        },
+        "sources": {"huggingface": {"enabled": True}},
+        "use_cases": {"uc": {
+            "name": "UC",
+            "subcategories": {"s1": {"name": "One"}, "s2": {"name": "Two"}},
+            "benchmarks": {
+                "a": BENCH(weight=0.25, subcategory="s1"),
+                "b": BENCH(weight=0.25, subcategory="s1"),
+                "c": BENCH(weight=0.5, subcategory="s2"),
+            },
+        }},
+    })
+    scores, subs = scoring.score_all(c, [
+        raw("broad-model", "a", 0.8), raw("broad-model", "b", 0.9), raw("broad-model", "c", 0.7),
+        raw("watch-model", "a", 0.9), raw("watch-model", "b", 0.8),
+        raw("single-sub-model", "c", 0.95),
+    ])
+    # Combined board keeps eligible + >=2-benchmark watchlist, pruning single-benchmark model.
+    assert [(r["model"], r["eligible"]) for r in scores["uc"]] == [
+        ("broad-model", True), ("watch-model", False),
+    ]
+    # Subcategory s2 (1 benchmark) still ranks single-sub-model because it has 100% coverage there.
+    assert [r["model"] for r in subs["uc"]["s2"]] == ["single-sub-model", "broad-model"]
+    assert all(r["eligible"] for r in subs["uc"]["s2"])
+    # Compact history snapshot stores only eligible models.
+    rec = history.build_record(c, scores, {"run_id": "20261225T000000Z", "generated_at": "2026-12-25T00:00:00Z"}, [])
+    assert list(rec["scores"]["uc"]) == ["broad-model"]
+
+
+def test_history_pruning_deletes_expired_records_on_write(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    hist = tmp_path / "hist"
+    hist.mkdir()
+    c = load_config(run_config(tmp_path / "c.yaml"))
+    old_rec = history.build_record(
+        c, {"uc": [{"model": "m", "score": 50.0, "eligible": True}]},
+        {"run_id": "20240101T000000Z", "generated_at": "2024-01-01T00:00:00Z"}, [],
+    )
+    recent_rec = history.build_record(
+        c, {"uc": [{"model": "m", "score": 60.0, "eligible": True}]},
+        {"run_id": "20260601T000000Z", "generated_at": "2026-06-01T00:00:00Z"}, [old_rec],
+    )
+    for rec in (old_rec, recent_rec):
+        (hist / f"{rec['run_id']}.json").write_text(json.dumps(rec))
+
+    out = tmp_path / "site"
+    (out / "data" / "history").mkdir(parents=True)
+    (out / "data" / "history" / "20240101T000000Z.json").write_text(json.dumps(old_rec))
+
+    class FixedNow:
+        @staticmethod
+        def now(tz):
+            return datetime(2026, 12, 25, 0, 0, 0, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(app, "datetime", FixedNow)
+    snap = app.run(tmp_path / "c.yaml", out, raws_override=([raw("m", "a", 0.7)], {"huggingface:x/y": "t"}),
+                   history_dir=hist)
+    written = sorted(p.name for p in (out / "data" / "history").glob("*.json"))
+    assert written == ["20260601T000000Z.json", "20261225T000000Z.json"]
+    assert [r["run_id"] for r in snap["history"]["runs"]] == ["20260601T000000Z", "20261225T000000Z"]
+
+
+def test_hf_results_skips_fetching_files_older_than_cutoff():
+    from datetime import datetime, timezone
+
+    b = parse_config({
+        "sources": {"hf_results": {"enabled": True}},
+        "use_cases": {"uc": {"benchmarks": {"a": BENCH(
+            source="hf_results", weight=1, dataset_id="v/results", metric="fcr",
+            value_field="results.fcr", score={"scale": "percent", "direction": "higher_is_better"})}}},
+    }).benchmarks["a"]
+    siblings = [
+        {"rfilename": "org/old/results_2023-05-01 00:00:00.json"},
+        {"rfilename": "org/new/results_2026-05-01 00:00:00.json"},
+    ]
+    fetched = []
+
+    def get(url, headers=None):
+        fetched.append(url)
+        if url.endswith("/api/datasets/v/results"):
+            return {"sha": SHA, "siblings": siblings}
+        return {"results": {"fcr": 92.0}}
+
+    _, rows = hf_results.fetch(
+        b, {}, "2026-12-25T00:00:00Z", get=get,
+        retention_days=730, now=datetime(2026, 12, 25, tzinfo=timezone.utc),
+    )
+    assert [(r.model_id, r.evaluation_date) for r in rows] == [("org/new", "2026-05-01")]
+    assert not any("org/old" in u for u in fetched)
+
+
+def test_github_and_hf_file_support_yaml_jsonl_and_date_field():
+    yb = github_bench(path="data/board.yml", export_format="yaml", model_field="model",
+                      value_field="pass_rate_2", date_field="date",
+                      score={"scale": "percent", "direction": "higher_is_better"})
+    yml_text = "- model: m-1\n  pass_rate_2: 72.5\n  date: 2026-04-10\n"
+    rows = github_file.parse(yml_text, yb, SHA, "t")
+    assert [(r.model_id, r.raw_value, r.evaluation_date) for r in rows] == [("m-1", 72.5, "2026-04-10")]
+
+    jb = hf_file_bench(path="results.jsonl", export_format="jsonl", rows_field=None,
+                       model_field="submission_name", value_field="aggregate_score",
+                       date_field="submitted_at", row_filter={"status": "completed"},
+                       score={"scale": "fraction", "direction": "higher_is_better"})
+    jsonl_text = (
+        '{"submission_name": "cad-m1", "aggregate_score": 0.42, "submitted_at": "2026-06-05T13:57:48Z", "status": "completed"}\n'
+        '{"submission_name": "cad-bad", "aggregate_score": 0.99, "submitted_at": "2026-06-05T13:57:48Z", "status": "failed"}\n'
+    )
+    _, jrows = hf_file.fetch(
+        jb, {}, "t",
+        get_json=lambda url, headers=None: {"sha": SHA},
+        get_text=lambda url, headers=None, accept=None: jsonl_text,
+    )
+    assert [(r.model_id, r.raw_value, r.evaluation_date) for r in jrows] == [("cad-m1", 0.42, "2026-06-05")]
+
+
+def test_export_adapter_supports_zip_member_and_row_filter():
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("runs.csv", "Model,Task,score,release_date,verified\n"
+                                "model-x,Terminal-Bench,0.75,2026-08-01,true\n"
+                                "model-y,Other,0.99,2026-08-01,true\n")
+    b = export_bench(
+        "zip", archive_member="runs.csv", model_field="Model", value_field="score",
+        date_field="release_date", row_filter={"Task": "Terminal-Bench"},
+    )
+    rev, rows = export.fetch(b, EXPORT_CFG, "t", get_bytes=lambda url, accept: buf.getvalue())
+    assert rev == "v1.2.0"
+    assert [(r.model_id, r.raw_value, r.evaluation_date, r.verification_status) for r in rows] == [
+        ("model-x", 0.75, "2026-08-01", "verified"),
+    ]
+    with pytest.raises(ConfigError):
+        export_bench("zip", archive_member="../escape.csv")
+    with pytest.raises(ConfigError):
+        export_bench("csv", archive_member="runs.csv")
+    with pytest.raises(SourceError):
+        export.extract_zip_member(buf.getvalue(), "missing.csv", "a")

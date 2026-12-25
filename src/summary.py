@@ -14,12 +14,12 @@ def md(value: Any) -> str:
 
 
 def score_changes(snapshot: dict[str, Any], prior: dict[str, Any] | None) -> list[str]:
-    """Rows of `use case | model | old -> new` for changed, added and removed scores."""
+    """Rows of `use case | model | old -> new` for changed, added and removed eligible scores."""
     old_scores = (prior or {}).get("scores", {})
     lines: list[tuple[float, str]] = []
     for uc, data in snapshot["use_cases"].items():
-        new = {r["model"]: r["score"] for r in data["rows"]}
-        old = {m: v["score"] for m, v in old_scores.get(uc, {}).items()}
+        new = {r["model"]: r["score"] for r in data["rows"] if r["eligible"]}
+        old = {m: v["score"] for m, v in old_scores.get(uc, {}).items() if v.get("eligible", True)}
         for model in sorted(set(new) | set(old)):
             if model in new and model in old:
                 if new[model] == old[model]:
@@ -37,7 +37,8 @@ def score_changes(snapshot: dict[str, Any], prior: dict[str, Any] | None) -> lis
 def build_summary(snapshot: dict[str, Any], prior: dict[str, Any] | None) -> str:
     meta, hist = snapshot["meta"], snapshot["history"]
     out = [f"## Leaderboard refresh `{md(meta['run_id'])}`", ""]
-    out.append(f"Run ID: `{meta['run_id']}` · epoch {hist['epoch']} · config `{meta['config_hash'][:12]}`")
+    stage = "alpha preview" if snapshot["method"].get("release_stage") == "alpha" else f"epoch {hist['epoch']}"
+    out.append(f"Run ID: `{meta['run_id']}` · {stage} · config `{meta['config_hash'][:12]}`")
     run = hist["runs"][-1]
     if run["version_break"]:
         out += ["", "**Version break** (scores are not comparable with earlier runs):"]

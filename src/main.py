@@ -15,7 +15,9 @@ from .sources import codesota, export, github_file, hf_file, hf_results, hugging
 from .sources.base import Cache, RawScore, SourceError
 
 
-def collect(cfg: Config, fetched_at: str, cache: Cache | None = None) -> tuple[list[RawScore], dict[str, str]]:
+def collect(
+    cfg: Config, fetched_at: str, cache: Cache | None = None, now: datetime | None = None
+) -> tuple[list[RawScore], dict[str, str]]:
     raws: list[RawScore] = []
     revisions: dict[str, str] = {}
     enabled = cfg.enabled_benchmarks()
@@ -50,7 +52,10 @@ def collect(cfg: Config, fetched_at: str, cache: Cache | None = None) -> tuple[l
     hr_cfg = cfg.sources.get("hf_results", {})
     hr_token = os.environ.get(hr_cfg.get("api_key_env", "")) or None
     for bench in (b for b in enabled if b.source == "hf_results"):
-        revision, rows = hf_results.fetch(bench, hr_cfg, fetched_at, hr_token, cache=cache)
+        revision, rows = hf_results.fetch(
+            bench, hr_cfg, fetched_at, hr_token, cache=cache,
+            retention_days=cfg.retention_days, now=now,
+        )
         revisions[f"hf_results:{bench.dataset_id}"] = revision
         raws += rows
 
@@ -79,15 +84,26 @@ def source_status(cfg: Config, raws: list[RawScore]) -> dict[str, dict]:
     return status
 
 
-def benchmark_coverage(cfg: Config, scores: dict) -> dict[str, dict]:
-    """Per benchmark: how many scored models in its use case have an observation."""
+def benchmark_coverage(
+    cfg: Config, scores: dict, sub_scores: dict | None = None
+) -> dict[str, dict]:
+    """Per benchmark: how many scored models across the use case's boards have an observation."""
     out = {}
     for b in cfg.enabled_benchmarks():
-        rows = scores.get(b.use_case, [])
-        observed = sum(1 for r in rows if b.key not in r["missing"])
+        boards = [scores.get(b.use_case, [])]
+        if sub_scores and b.use_case in sub_scores:
+            boards.extend(sub_scores[b.use_case].values())
+        all_models: set[str] = set()
+        observed_models: set[str] = set()
+        for rows in boards:
+            for r in rows:
+                all_models.add(r["model"])
+                if any(o["benchmark"] == b.key for o in r["observations"]):
+                    observed_models.add(r["model"])
         out[b.key] = {
-            "models_observed": observed, "models_in_use_case": len(rows),
-            "coverage_fraction": round(observed / len(rows), 4) if rows else 0.0,
+            "models_observed": len(observed_models),
+            "models_in_use_case": len(all_models),
+            "coverage_fraction": round(len(observed_models) / len(all_models), 4) if all_models else 0.0,
         }
     return out
 
@@ -108,19 +124,19 @@ def run(
     now = datetime.now(timezone.utc)
     fetched_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     cache = Cache(cache_dir) if cache_dir else None
-    raws, revisions = raws_override if raws_override else collect(cfg, fetched_at, cache)
-    scores = scoring.score_run(cfg, raws)
+    raws, revisions = raws_override if raws_override else collect(cfg, fetched_at, cache, now=now)
+    scores, sub_scores = scoring.score_all(cfg, raws, now=now)
     meta = {
         "run_id": now.strftime("%Y%m%dT%H%M%SZ"), "generated_at": fetched_at,
         "config_hash": hashlib.sha256(config_path.read_bytes()).hexdigest(),
         "source_revisions": revisions, "app_revision": _app_revision(),
         "source_status": source_status(cfg, raws),
         "cache_hits": sorted(cache.hits) if cache else [],
-        "benchmark_coverage": benchmark_coverage(cfg, scores),
+        "benchmark_coverage": benchmark_coverage(cfg, scores, sub_scores),
     }
-    prior = history.load(history_dir)
+    prior = history.prune(history.load(history_dir), now, cfg.retention_days)
     records = [*prior, history.build_record(cfg, scores, meta, prior)]
-    snapshot = render.build_snapshot(cfg, scores, meta, records)
+    snapshot = render.build_snapshot(cfg, scores, meta, records, sub_scores=sub_scores)
     render.write_site(snapshot, out_dir, records)
     _append(summary_path, summary.build_summary(snapshot, prior[-1] if prior else None))
     _append(os.environ.get("GITHUB_OUTPUT"), f"run_id={meta['run_id']}\n")
