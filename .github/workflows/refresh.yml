@@ -2,6 +2,10 @@ name: Refresh leaderboard
 
 on:
   push:
+    branches: [main]
+    paths-ignore:
+      - "docs/data/history/**"
+  pull_request:
     paths-ignore:
       - "docs/data/history/**"
   schedule:
@@ -11,14 +15,37 @@ on:
 permissions:
   contents: read
 
-# Serializes production refreshes without letting a branch run replace a queued production run.
+# Serializes production refreshes without letting a branch run replace a queued production run;
+# superseded pull request checks are cancelled.
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Offline checks (no network fetches, no deploy); gates the build on every trigger, including pull requests.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Set up virtual environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+      - name: Compile sources
+        run: .venv/bin/python -m compileall -q src tests
+      - name: Validate config.yaml
+        run: .venv/bin/python -c "from src.config import load_config; load_config('config.yaml')"
+      - name: Run tests
+        run: .venv/bin/python -m pytest -q
+
+  # Runs on pull requests too, so the real fetch/score/render path is checked before merge. PR runs
+  # skip the deploy-feeding artifact uploads; deploy and persist-history are default-branch only.
   build:
-    if: github.event_name != 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: test
     runs-on: ubuntu-latest
     outputs:
       run_id: ${{ steps.refresh.outputs.run_id }}
@@ -32,8 +59,6 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install -r requirements.txt
-      - name: Run tests
-        run: .venv/bin/python -m pytest -q
       # Appends changed scores and failed/degraded sources to $GITHUB_STEP_SUMMARY (also on failure).
       - name: Fetch, score, and render
         id: refresh
@@ -42,9 +67,11 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: .venv/bin/python -m src.main --out build/site --history-dir docs/data/history
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        if: github.event_name != 'pull_request'
         with:
           path: build/site
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name != 'pull_request'
         with:
           name: history
           path: build/site/data/history

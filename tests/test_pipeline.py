@@ -746,15 +746,25 @@ def test_pages_workflow_publishes_default_branch_pushes_without_history_loop():
     workflow = yaml.load((root / ".github" / "workflows" / "refresh.yml").read_text(),
                          Loader=yaml.BaseLoader)
     assert workflow["on"]["push"]["paths-ignore"] == ["docs/data/history/**"]
+    assert workflow["on"]["push"]["branches"] == ["main"]
+    assert workflow["on"]["pull_request"]["paths-ignore"] == ["docs/data/history/**"]
     assert "schedule" in workflow["on"] and "workflow_dispatch" in workflow["on"]
     default_branch = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
-    assert workflow["jobs"]["build"]["if"] == f"github.event_name != 'push' || {default_branch}"
+    test_job = workflow["jobs"]["test"]
+    test_runs = "\n".join(step.get("run", "") for step in test_job["steps"])
+    assert "if" not in test_job and "pytest" in test_runs and "src.main" not in test_runs   # offline only
+    assert workflow["jobs"]["build"]["needs"] == "test"
+    assert "if" not in workflow["jobs"]["build"]          # pull requests build too
     assert workflow["jobs"]["deploy"]["if"] == default_branch
     assert workflow["jobs"]["persist-history"]["if"] == default_branch
     build_steps = workflow["jobs"]["build"]["steps"]
     assert not any(step.get("uses", "").startswith("actions/configure-pages@") for step in build_steps)
+    assert any("src.main" in step.get("run", "") for step in build_steps)
     artifact = next(step for step in build_steps if step.get("uses", "").startswith("actions/upload-pages-artifact@"))
     assert artifact["with"]["path"] == "build/site"
+    uploads = [step for step in build_steps if step.get("uses", "").startswith(("actions/upload-pages-artifact@",
+                                                                                  "actions/upload-artifact@"))]
+    assert uploads and all(step["if"] == "github.event_name != 'pull_request'" for step in uploads)
     deploy_actions = [step["uses"].split("@")[0] for step in workflow["jobs"]["deploy"]["steps"] if "uses" in step]
     assert deploy_actions.index("actions/configure-pages") < deploy_actions.index("actions/deploy-pages")
     persist_runs = "\n".join(step.get("run", "") for step in workflow["jobs"]["persist-history"]["steps"])
