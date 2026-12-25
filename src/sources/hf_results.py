@@ -3,12 +3,13 @@
 Used by maintainer-run leaderboards such as Vectara's hallucination leaderboard
 (`vectara/results`). The dataset is pinned to the commit SHA reported by the Hub at the start
 of the run, and every file is read from that SHA. For each model directory only the latest
-results file (by its timestamped name) is used; the score is read from the configured dotted
-`value_field` path. Rows are produced by the maintainer's own harness, so they are recorded as
-verified.
+results file (by its timestamped name) is used; when a retention window is active, files older
+than the cutoff are skipped before fetching. Rows are produced by the maintainer's own harness,
+so they are recorded as verified.
 """
 from __future__ import annotations
 
+import datetime as dt
 import math
 import re
 import urllib.parse
@@ -22,8 +23,19 @@ MAX_WORKERS = 8
 RESULT_FILE = re.compile(r"(?P<model>[^/]+/[^/]+)/results_(?P<stamp>[^/]+)\.json")
 
 
-def latest_files(siblings: Any, key: str) -> dict[str, tuple[str, str]]:
-    """Map model ID -> (file path, timestamp) for the newest results file per model."""
+def _stamp_date(stamp: str) -> dt.date | None:
+    if re.match(r"\d{4}-\d{2}-\d{2}", stamp):
+        try:
+            return dt.date.fromisoformat(stamp[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def latest_files(
+    siblings: Any, key: str, cutoff: dt.date | None = None
+) -> dict[str, tuple[str, str]]:
+    """Map model ID -> (file path, timestamp) for the newest in-window results file per model."""
     if not isinstance(siblings, list):
         raise SourceError(f"{key}: dataset file listing is not a list")
     latest: dict[str, tuple[str, str]] = {}
@@ -34,6 +46,13 @@ def latest_files(siblings: Any, key: str) -> dict[str, tuple[str, str]]:
             latest[m["model"]] = (path, m["stamp"])
     if not latest:
         raise SourceError(f"{key}: no results files found in dataset")
+    if cutoff is not None:
+        latest = {
+            model: pair for model, pair in latest.items()
+            if (d := _stamp_date(pair[1])) is None or d >= cutoff
+        }
+        if not latest:
+            raise SourceError(f"{key}: no results files within retention cutoff ({cutoff.isoformat()})")
     return latest
 
 
@@ -49,6 +68,7 @@ def extract(payload: Any, field_path: str, key: str, path: str) -> float:
 def fetch(
     bench: Benchmark, source_cfg: dict[str, Any], fetched_at: str, token: str | None = None,
     get: Callable[..., Any] = http_get_json, cache: Cache | None = None,
+    retention_days: int | None = None, now: dt.datetime | None = None,
 ) -> tuple[str, list[RawScore]]:
     base = source_cfg.get("base_url", "https://huggingface.co").rstrip("/")
     headers = {"Authorization": f"Bearer {token}"} if token else None
@@ -56,8 +76,9 @@ def fetch(
     sha = info.get("sha") if isinstance(info, dict) else None
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise SourceError(f"{bench.key}: could not resolve dataset revision for {bench.dataset_id}")
+    cutoff = (now.date() - dt.timedelta(days=retention_days)) if (retention_days and now) else None
     out: list[RawScore] = []
-    files = sorted(latest_files(info.get("siblings"), bench.key).items())
+    files = sorted(latest_files(info.get("siblings"), bench.key, cutoff=cutoff).items())
 
     def load(path: str) -> Any:
         url = f"{base}/datasets/{bench.dataset_id}/resolve/{sha}/{urllib.parse.quote(path)}"

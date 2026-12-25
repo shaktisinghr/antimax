@@ -1,17 +1,19 @@
-"""Normalization and fixed-denominator weighted scoring."""
+"""Normalization, freshness filtering, long-tail pruning, and fixed-denominator weighted scoring."""
 from __future__ import annotations
 
+import datetime as dt
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from .config import Benchmark, Config
-from .models import model_key
+from .models import is_rolling_alias, model_key
 from .sources.base import RawScore
-
 
 # Bump when normalization, category scoring, eligibility or tie-breaking changes; it marks a
 # version break in the published history.
-METHOD_VERSION = "2"
+METHOD_VERSION = "1"
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class ScoringError(ValueError):
@@ -85,8 +87,29 @@ def canonical_model_id(raw: RawScore, aliases: dict[str, str], matching: str = "
     return f"{raw.source}:{raw.model_id}"
 
 
+def _parse_iso_date(value: str | None) -> dt.date | None:
+    if not isinstance(value, str):
+        return None
+    m = _ISO_DATE.match(value.strip())
+    if not m:
+        return None
+    try:
+        return dt.date.fromisoformat(m.group(0))
+    except ValueError:
+        return None
+
+
+def _is_stale(evaluation_date: str | None, cutoff: dt.date | None) -> bool:
+    if cutoff is None:
+        return False
+    obs_date = _parse_iso_date(evaluation_date)
+    return obs_date is not None and obs_date < cutoff
+
+
 def _rank(models: list[str], observations: dict[tuple[str, str], dict[str, Any]],
           weighted: list[tuple[str, float]], cfg: Config) -> list[dict[str, Any]]:
+    multi = len(weighted) >= 2
+    min_obs = min(cfg.min_watchlist_benchmarks, len(weighted)) if multi else 1
     rows = []
     for model in models:
         obs = [observations[(model, k)] for k, _ in weighted if (model, k) in observations]
@@ -95,11 +118,14 @@ def _rank(models: list[str], observations: dict[tuple[str, str], dict[str, Any]]
         by_key = {o["benchmark"]: o for o in obs}
         score = sum(w * (by_key[k]["normalized"] if k in by_key else cfg.missing_score_penalty) for k, w in weighted)
         coverage = sum(w for k, w in weighted if k in by_key)
+        eligible = (coverage + 1e-9 >= cfg.minimum_weighted_coverage) and (len(obs) >= min_obs)
+        if multi and not eligible and len(obs) < cfg.min_watchlist_benchmarks:
+            continue
         rows.append({
             "model": model,
             "score": round(score, 4),
             "weighted_coverage": round(coverage, 4),
-            "eligible": coverage + 1e-9 >= cfg.minimum_weighted_coverage,
+            "eligible": eligible,
             "observed_count": len(obs),
             "missing": [k for k, _ in weighted if k not in by_key],
             "observations": obs,
@@ -109,15 +135,23 @@ def _rank(models: list[str], observations: dict[tuple[str, str], dict[str, Any]]
     return rows
 
 
-def score_run(cfg: Config, raws: list[RawScore]) -> dict[str, Any]:
-    """Return per-use-case rankings and the per-benchmark observations behind them."""
+def _collect_observations(
+    cfg: Config, raws: list[RawScore], now: dt.datetime | None = None
+) -> dict[tuple[str, str], dict[str, Any]]:
     benches = {b.key: b for b in cfg.enabled_benchmarks()}
+    cutoff = (now.date() - dt.timedelta(days=cfg.retention_days)) if now is not None else None
     accepted: list[RawScore] = []
     for raw in raws:
         bench = benches.get(raw.benchmark_key)
         if bench is None:
             raise ScoringError(f"observation for disabled benchmark {raw.benchmark_key!r}")
         if bench.require_verified and raw.verification_status != "verified":
+            continue
+        if _is_stale(raw.evaluation_date, cutoff):
+            continue
+        if (cfg.model_matching == "normalized"
+                and raw.model_id not in cfg.aliases
+                and is_rolling_alias(raw.model_id)):
             continue
         accepted.append(raw)
     bounds: dict[str, tuple[float, float]] = {}
@@ -151,14 +185,42 @@ def score_run(cfg: Config, raws: list[RawScore]) -> dict[str, Any]:
             "result_url": raw.result_url, "model_id_as_reported": raw.model_id,
             "variants_considered": considered,
         }
+    return observations
 
+
+def score_all(
+    cfg: Config, raws: list[RawScore], now: dt.datetime | None = None
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, list[dict[str, Any]]]]]:
+    """Compute both combined use-case boards and per-subcategory boards from accepted observations.
+
+    Evaluating subcategory boards directly from accepted observations ensures models observed in a
+    single-benchmark subcategory (for example 3D assets inside Visual) remain eligible on their
+    subcategory board even when pruned from the multi-benchmark combined board.
+    """
+    benches = {b.key: b for b in cfg.enabled_benchmarks()}
+    observations = _collect_observations(cfg, raws, now=now)
     models = sorted({m for m, _ in observations})
-    result: dict[str, Any] = {}
+    result: dict[str, list[dict[str, Any]]] = {}
+    sub_result: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for uc_key in cfg.use_cases:
         ub = [b for b in benches.values() if b.use_case == uc_key]
-        if ub:
-            result[uc_key] = _rank(models, observations, [(b.key, b.weight) for b in ub], cfg)
-    return result
+        if not ub:
+            continue
+        result[uc_key] = _rank(models, observations, [(b.key, b.weight) for b in ub], cfg)
+        subs = [s for s in (cfg.use_cases[uc_key].get("subcategories") or {})
+                if any(b.subcategory == s for b in ub)]
+        if len(subs) >= 2:
+            sub_result[uc_key] = {}
+            for sub in subs:
+                sb = [b for b in ub if b.subcategory == sub]
+                total = sum(b.weight for b in sb)
+                sub_result[uc_key][sub] = _rank(models, observations, [(b.key, b.weight / total) for b in sb], cfg)
+    return result, sub_result
+
+
+def score_run(cfg: Config, raws: list[RawScore], now: dt.datetime | None = None) -> dict[str, Any]:
+    """Return per-use-case rankings and the per-benchmark observations behind them."""
+    return score_all(cfg, raws, now=now)[0]
 
 
 def subcategory_scores(cfg: Config, scores: dict[str, Any]) -> dict[str, dict[str, list[dict[str, Any]]]]:

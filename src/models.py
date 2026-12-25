@@ -20,6 +20,7 @@ _DATE = re.compile(r"-(\d{8}|\d{4}-\d{2}-\d{2}|20\d{2}-\d{2})$")
 _EFFORT = re.compile(r"-(minimal|low|medium|high|xhigh|thinking|reasoning|non-reasoning|fp8|instruct|webdev)$")
 _DOTTED = re.compile(r"(?<=\d)-(?=\d+(?:-|$))")
 _P_DECIMAL = re.compile(r"(?<=\d)p(?=\d)")
+_ROLLING_ALIAS = re.compile(r"(?:^|-)latest$")
 
 
 def model_key(model_id: str) -> str:
@@ -43,3 +44,8 @@ def model_key(model_id: str) -> str:
             break
         s = dotted
     return s or model_id
+
+
+def is_rolling_alias(model_id: str) -> bool:
+    """True for unversioned rolling aliases (e.g. ``chatgpt-image-latest``) whose weights drift silently."""
+    return bool(_ROLLING_ALIAS.search(model_key(model_id)))

@@ -1,14 +1,18 @@
-# Benchmark aggregate configuration. See docs/lld.md.
-# Benchmarks are disabled until its source mapping (dataset ID, task, metric,
-# scale, protocol) has been verified against the upstream source. When enabling,
-# the enabled weights within each use case must sum to 1.
+# Benchmark aggregate configuration. See docs/lld.md for benchmark and model selection criteria.
+# Every enabled benchmark must have a verified upstream mapping (dataset ID, path, metric,
+# scale, license, protocol) and enabled weights within each use case must sum to 1.
 system:
   update_frequency: twice-monthly   # cron: 0 0 1,15 * *
   missing_score_penalty: 0.0        # normalized (0-100) value applied to unreported results
   minimum_weighted_coverage: 0.8    # required for primary-ranking eligibility
-  # normalized: match one model across sources by a deterministic name key (src/models.py) plus
-  # reviewed aliases; several variants of one model on a benchmark keep the best-scoring one.
+  # normalized: match one versioned model across sources by a deterministic name key (src/models.py)
+  # plus reviewed aliases; several variants of one model on a benchmark keep the best-scoring one.
   model_matching: normalized
+  retention_days: 730               # rolling 2-year cutoff for observations and persisted history
+  min_watchlist_benchmarks: 2       # prune single-benchmark long-tail models on multi-benchmark boards
+  # alpha: history snapshots stay in epoch 1 without version breaks. Switch to `stable` when v1 is
+  # published; that switch is the first recorded version break and epochs are tracked from then on.
+  release_stage: alpha
 
 sources:
   huggingface:
@@ -22,8 +26,8 @@ sources:
     registry_path: registry
     registry_ref: master            # resolved to a commit SHA once per run
   github:
-    # Structured JSON/CSV files in benchmark maintainers' repos; per benchmark set repo, ref,
-    # path, export_format, model_field and value_field. The ref is resolved to a commit SHA.
+    # Structured JSON/JSONL/CSV/YAML files in benchmark maintainers' repos; per benchmark set repo,
+    # ref, path, export_format, model_field and value_field. The ref is resolved to a commit SHA.
     enabled: true
   hf_results:
     # Hub datasets laid out as <org>/<model>/results_<timestamp>.json; pinned to the dataset SHA.
@@ -31,38 +35,31 @@ sources:
     base_url: https://huggingface.co
     api_key_env: HF_TOKEN
   hf_file:
-    # One maintainer-published JSON/CSV/Parquet leaderboard file in a Hub dataset or Space repo,
+    # One maintainer-published JSON/JSONL/CSV/YAML/Parquet leaderboard file in a Hub dataset or Space,
     # read at the repo's commit SHA. Per benchmark set repo, repo_type, ref, path, export_format,
-    # model_field, value_field and optionally rows_field / row_filter.
+    # model_field, value_field and optionally date_field / rows_field / row_filter.
     enabled: true
     base_url: https://huggingface.co
     api_key_env: HF_TOKEN
 
-# Optional allowlisted JSON/CSV exports (never HTML). Enable the source and, per benchmark, set
-#   source: export, export_url (https, host in allowed_hosts), export_format: json|csv, artifact_version.
+# Optional allowlisted JSON/JSONL/CSV/ZIP exports (never HTML). Enable the source and, per benchmark,
+# set source: export, export_url (https, host in allowed_hosts), export_format: json|jsonl|csv|zip,
+# artifact_version (and archive_member for zip).
 #   export:
 #     enabled: true
-#     allowed_hosts: [data.example.com]
-# Use case fields: name, description, subcategories: {key: {name, description}}, benchmarks.
-# When a use case declares subcategories every benchmark sets one; each subcategory also gets
-# its own board with its benchmarks' weights rescaled to sum to 1.
-# Benchmark fields:
-#   enabled, name, source, subcategory, dataset_id, task_id, metric, weight, protocol, docs_url,
-#   require_verified, deprecated, replaced_by,
-#   score: {scale: fraction|percent|bounded|relative, direction, min, max}
-#   scale 'relative' (file sources only) maps the pinned snapshot's min..max onto 0-100; use it
-#   only for leaderboards whose ratings have no fixed bounds (e.g. Arena Bradley-Terry ratings).
+#     allowed_hosts: [livebench.ai, epoch.ai]
+
 use_cases:
   coding:
     name: Coding
-    description: Frontend, backend/agentic and game-playing ability, each from independent leaderboards
+    description: Frontend, backend/agentic and game-playing ability combined across independent leaderboards
     subcategories:
       frontend:
         name: Frontend
         description: Building working web apps and UIs, judged by blind human preference
       backend:
         name: Backend & agentic
-        description: Resolving real repository issues and completing multi-step agentic tasks
+        description: Resolving real multi-step engineering and agentic tasks in live sessions
       gaming:
         name: Gaming
         description: Playing strategy and puzzle games against other models
@@ -71,7 +68,7 @@ use_cases:
         enabled: true
         subcategory: frontend
         name: LMArena WebDev
-        # Maintainer-published Bradley-Terry ratings from blind pairwise votes on generated web apps.
+        license: CC BY 4.0
         weight: 0.333
         source: hf_file
         dataset_id: lmarena-ai/leaderboard-dataset
@@ -87,26 +84,11 @@ use_cases:
         protocol: LMArena WebDev overall category; Bradley-Terry rating from blind human pairwise votes
         docs_url: https://lmarena.ai/leaderboard/webdev
         score: {scale: relative, direction: higher_is_better}
-      agentic_coding:
-        # Disabled: the CodeSOTA rows stop at April 2026 and share no models with the current
-        # Arena boards, so with the coverage threshold no backend model could be ranked.
-        enabled: false
-        subcategory: backend
-        name: SWE-bench Verified (agentic)
-        weight: 0.333
-        source: codesota
-        dataset_id: swe-bench-verified-agentic   # verified present in registry (81 verified rows)
-        metric: resolve-rate
-        require_verified: true
-        protocol: SWE-bench Verified, 500 tasks, agentic scaffolds (not raw model capability)
-        docs_url: https://www.swebench.com/
-        score: {scale: percent, direction: higher_is_better}
       arena_agent:
         enabled: true
         subcategory: backend
         name: LMArena Agent
-        # Observational evaluation of real agent sessions; `score` is a relative effect estimate
-        # (not a pass rate), so it is normalized within the snapshot.
+        license: CC BY 4.0
         weight: 0.333
         source: hf_file
         dataset_id: lmarena-ai/leaderboard-dataset
@@ -126,7 +108,7 @@ use_cases:
         enabled: true
         subcategory: gaming
         name: GameBench 2
-        # Operator-run round-robin of games; score is relative expected points (0-100).
+        license: CC BY 4.0
         weight: 0.334
         source: hf_file
         dataset_id: DuelLab/gamebench-2-results
@@ -146,22 +128,23 @@ use_cases:
 
   visual:
     name: Visual
-    description: Image, video and 3D generation quality
+    description: 2D art & UX graphics, video generation/editing, and 3D asset quality
     subcategories:
       image:
         name: Image
         description: Text-to-image generation and image editing, judged by blind human preference
       video:
         name: Video
-        description: Text-to-video and image-to-video generation, judged by blind human preference
+        description: Text-to-video, image-to-video, and video editing, judged by blind human preference
       three_d:
         name: 3D
-        description: Text-to-3D and image-to-3D asset generation (Hi3DEval); no Blender-use benchmark with a licensed results file was found
+        description: Text-to-3D and image-to-3D object generation (Hi3DEval)
     benchmarks:
       arena_text_to_image:
         enabled: true
         subcategory: image
         name: LMArena Text-to-Image
+        license: CC BY 4.0
         weight: 0.1665
         source: hf_file
         dataset_id: lmarena-ai/leaderboard-dataset
@@ -181,6 +164,7 @@ use_cases:
         enabled: true
         subcategory: image
         name: LMArena Image Edit
+        license: CC BY 4.0
         weight: 0.1665
         source: hf_file
         dataset_id: lmarena-ai/leaderboard-dataset
@@ -200,7 +184,8 @@ use_cases:
         enabled: true
         subcategory: video
         name: LMArena Text-to-Video
-        weight: 0.1665
+        license: CC BY 4.0
+        weight: 0.111
         source: hf_file
         dataset_id: lmarena-ai/leaderboard-dataset
         repo: lmarena-ai/leaderboard-dataset
@@ -219,7 +204,8 @@ use_cases:
         enabled: true
         subcategory: video
         name: LMArena Image-to-Video
-        weight: 0.1665
+        license: CC BY 4.0
+        weight: 0.111
         source: hf_file
         dataset_id: lmarena-ai/leaderboard-dataset
         repo: lmarena-ai/leaderboard-dataset
@@ -234,11 +220,31 @@ use_cases:
         protocol: LMArena Image-to-Video overall; Bradley-Terry rating from blind human pairwise votes
         docs_url: https://lmarena.ai/leaderboard/image-to-video
         score: {scale: relative, direction: higher_is_better}
+      arena_video_edit:
+        enabled: true
+        subcategory: video
+        name: LMArena Video Edit
+        license: CC BY 4.0
+        weight: 0.111
+        source: hf_file
+        dataset_id: lmarena-ai/leaderboard-dataset
+        repo: lmarena-ai/leaderboard-dataset
+        repo_type: dataset
+        ref: main
+        path: video_edit/latest-00000-of-00001.parquet
+        export_format: parquet
+        model_field: model_name
+        value_field: rating
+        row_filter: {category: overall}
+        metric: rating
+        protocol: LMArena Video Edit overall; Bradley-Terry rating from blind human pairwise votes
+        docs_url: https://lmarena.ai/leaderboard
+        score: {scale: relative, direction: higher_is_better}
       hi3deval:
         enabled: true
         subcategory: three_d
         name: Hi3DEval
-        # Official 3DGen-Leaderboard Space; Overall is the sum of five dimension scores (0-22).
+        license: MIT
         weight: 0.334
         source: hf_file
         dataset_id: 3DTopia/3DGen-Leaderboard
@@ -256,7 +262,7 @@ use_cases:
 
   hallucination:
     name: Hallucination Resistance
-    description: Staying faithful to sources and refusing to confabulate answers to nonsense
+    description: Staying faithful to sources, pushing back on nonsense, and avoiding fabricated tool calls
     subcategories:
       grounded:
         name: Grounded summarization
@@ -264,14 +270,16 @@ use_cases:
       pushback:
         name: Pushback on nonsense
         description: Recognizing and challenging nonsensical premises instead of confabulating an answer
+      non_fabrication:
+        name: Tool non-fabrication
+        description: Refusing to invoke non-existent tools in live agentic sessions
     benchmarks:
       vectara_hhem:
         enabled: true
         subcategory: grounded
         name: Vectara Hallucination Leaderboard (HHEM)
-        # Maintainer-run: every model summarizes the same documents and HHEM-2.3 judges
-        # factual consistency. Verified against vectara/results (one results file per model).
-        weight: 0.5
+        license: Apache-2.0
+        weight: 0.333
         source: hf_results
         dataset_id: vectara/results
         metric: factual_consistency_rate
@@ -283,9 +291,8 @@ use_cases:
         enabled: true
         subcategory: pushback
         name: BullshitBench
-        # Maintainer-run judge-panel score (0 = accepts nonsense, 2 = clearly pushes back).
-        # Reasoning-effort variants are separate source IDs; the best variant per model is used.
-        weight: 0.5
+        license: MIT
+        weight: 0.333
         source: github
         dataset_id: petergpt/bullshit-benchmark
         repo: petergpt/bullshit-benchmark
@@ -298,11 +305,27 @@ use_cases:
         protocol: BullshitBench nonsense-question set, judge-panel mean score per response (0-2)
         docs_url: https://github.com/petergpt/bullshit-benchmark
         score: {scale: bounded, direction: higher_is_better, min: 0, max: 2}
+      arena_tool_hallucination:
+        enabled: true
+        subcategory: non_fabrication
+        name: LMArena Agent Tool Hallucination
+        license: CC BY 4.0
+        weight: 0.334
+        source: hf_file
+        dataset_id: lmarena-ai/leaderboard-dataset
+        repo: lmarena-ai/leaderboard-dataset
+        repo_type: dataset
+        ref: main
+        path: agent_tool_hallucination/latest-00000-of-00001.parquet
+        export_format: parquet
+        model_field: model_name
+        value_field: score
+        row_filter: {category: overall}
+        metric: score
+        protocol: LMArena Agent tool hallucination overall; higher scores indicate fewer calls to non-existent tools
+        docs_url: https://lmarena.ai/leaderboard
+        score: {scale: relative, direction: higher_is_better}
 
-# Exact, reviewed alias mappings only; unknown IDs stay source-qualified.
-model_aliases:
-  gpt-4o: ["gpt-4o", "GPT-4 Omni", "GPT-4O"]
-  gpt-4-turbo: ["gpt-4-turbo", "GPT-4 Turbo"]
-  claude-3.5-sonnet: ["claude-3.5-sonnet", "Claude 3.5 Sonnet", "claude-3-5-sonnet"]
-  claude-3-opus: ["claude-3-opus", "Claude 3 Opus", "claude-opus"]
-  gemini-2.0-flash: ["gemini-2.0-flash", "Gemini 2.0 Flash", "gemini-flash"]
+# Exact, reviewed alias mappings for active in-window versioned models only (pruned on the 2-year
+# cutoff). Add entries only when src/models.py:model_key cannot unify two spellings of the same version.
+model_aliases: {}

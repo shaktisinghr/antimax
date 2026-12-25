@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import math
 import re
-from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -14,14 +14,20 @@ KNOWN_SOURCES = {"huggingface", "codesota", "export", "github", "hf_results", "h
 FILE_SOURCES = {"github", "hf_file"}
 HF_REPO_TYPES = {"dataset", "space"}
 MODEL_MATCHING = {"exact", "normalized"}
+# alpha: comparability epochs and version breaks are computed but not recorded; stable tracks them.
+RELEASE_STAGES = {"alpha", "stable"}
 REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 FIELD_PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
-EXPORT_FORMATS = {"json", "csv"}
-HF_FILE_FORMATS = EXPORT_FORMATS | {"parquet"}
+EXPORT_FORMATS = {"json", "jsonl", "csv", "zip"}
+GITHUB_FILE_FORMATS = {"json", "jsonl", "csv", "yaml"}
+HF_FILE_FORMATS = GITHUB_FILE_FORMATS | {"parquet"}
+ZIP_MEMBER_EXTS = (".csv", ".json", ".jsonl")
 SCALES = {"fraction", "percent", "bounded", "relative"}
 DIRECTIONS = {"higher_is_better", "lower_is_better"}
 WEIGHT_TOLERANCE = 1e-6
+DEFAULT_RETENTION_DAYS = 730
+DEFAULT_MIN_WATCHLIST_BENCHMARKS = 1
 
 
 class ConfigError(ValueError):
@@ -60,6 +66,9 @@ class Benchmark:
     repo_type: str | None = None
     rows_field: str | None = None
     row_filter: tuple[tuple[str, Any], ...] = ()
+    license: str | None = None
+    date_field: str | None = None
+    archive_member: str | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +81,9 @@ class Config:
     benchmarks: dict[str, Benchmark]
     aliases: dict[str, str]
     model_matching: str = "exact"
+    retention_days: int = DEFAULT_RETENTION_DAYS
+    min_watchlist_benchmarks: int = DEFAULT_MIN_WATCHLIST_BENCHMARKS
+    release_stage: str = "stable"
 
     def enabled_benchmarks(self, use_case: str | None = None) -> list[Benchmark]:
         return [
@@ -86,10 +98,23 @@ def _number(value: Any, what: str) -> float:
     return float(value)
 
 
+def _positive_int(value: Any, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"{what} must be a positive integer")
+    return value
+
+
 def _https(url: Any, what: str) -> str:
     if not isinstance(url, str) or not url.startswith("https://"):
         raise ConfigError(f"{what} must be an https URL")
     return url
+
+
+def _relative_file(path: Any, what: str) -> str:
+    if (not isinstance(path, str) or not path or path.startswith("/")
+            or "\\" in path or ".." in path.split("/") or path.endswith((".html", ".htm"))):
+        raise ConfigError(f"{what} must be a relative structured file path")
+    return path
 
 
 def _build_aliases(raw: dict[str, list[str]] | None) -> dict[str, str]:
@@ -112,6 +137,14 @@ def parse_config(raw: dict[str, Any]) -> Config:
     matching = system.get("model_matching", "exact")
     if matching not in MODEL_MATCHING:
         raise ConfigError(f"model_matching must be one of {sorted(MODEL_MATCHING)}")
+    release_stage = system.get("release_stage", "stable")
+    if release_stage not in RELEASE_STAGES:
+        raise ConfigError(f"release_stage must be one of {sorted(RELEASE_STAGES)}")
+    retention_days = _positive_int(system.get("retention_days", DEFAULT_RETENTION_DAYS), "retention_days")
+    min_watchlist = _positive_int(
+        system.get("min_watchlist_benchmarks", DEFAULT_MIN_WATCHLIST_BENCHMARKS),
+        "min_watchlist_benchmarks",
+    )
 
     sources = raw.get("sources") or {}
     for name, src in sources.items():
@@ -158,7 +191,19 @@ def parse_config(raw: dict[str, Any]) -> Config:
         benchmarks=benchmarks,
         aliases=_build_aliases(raw.get("model_aliases")),
         model_matching=matching,
+        retention_days=retention_days,
+        min_watchlist_benchmarks=min_watchlist,
+        release_stage=release_stage,
     )
+
+
+def _parse_row_filter(raw_filters: Any, where: str) -> tuple[tuple[str, Any], ...]:
+    filters = raw_filters or {}
+    if not isinstance(filters, dict) or not all(
+            isinstance(k, str) and FIELD_PATH.fullmatch(k) and isinstance(v, (str, int, float, bool))
+            for k, v in filters.items()):
+        raise ConfigError(f"{where}: row_filter must map field paths to scalar values")
+    return tuple(sorted(filters.items()))
 
 
 def _parse_benchmark(key: str, use_case: str, b: dict[str, Any], sources: dict) -> Benchmark:
@@ -193,13 +238,20 @@ def _parse_benchmark(key: str, use_case: str, b: dict[str, Any], sources: dict) 
         raise ConfigError(f"{where}: scale 'relative' needs a whole-leaderboard file source")
     if b.get("docs_url") is not None:
         _https(b["docs_url"], f"{where}: docs_url")
+    license_name = b.get("license")
+    if license_name is not None and (not isinstance(license_name, str) or not license_name.strip()):
+        raise ConfigError(f"{where}: license must be a non-empty string")
     deprecated = b.get("deprecated", False)
     replaced_by = b.get("replaced_by")
     if not isinstance(deprecated, bool):
         raise ConfigError(f"{where}: deprecated must be a boolean")
     if replaced_by is not None and not isinstance(replaced_by, str):
         raise ConfigError(f"{where}: replaced_by must be a benchmark key")
-    export_url = export_format = artifact_version = None
+
+    export_url = export_format = artifact_version = archive_member = None
+    repo = ref = path = model_field = value_field = date_field = repo_type = rows_field = None
+    row_filter: tuple[tuple[str, Any], ...] = ()
+
     if source == "export":
         export_url = _https(b.get("export_url"), f"{where}: export_url")
         allowed = (sources.get("export") or {}).get("allowed_hosts", [])
@@ -211,41 +263,54 @@ def _parse_benchmark(key: str, use_case: str, b: dict[str, Any], sources: dict) 
         artifact_version = b.get("artifact_version")
         if not isinstance(artifact_version, str) or not artifact_version:
             raise ConfigError(f"{where}: artifact_version (commit/tag/version) is required")
-    repo = ref = path = model_field = value_field = repo_type = rows_field = None
-    row_filter: tuple[tuple[str, Any], ...] = ()
+        archive_member = b.get("archive_member")
+        if export_format == "zip":
+            archive_member = _relative_file(archive_member, f"{where}: archive_member")
+            if not archive_member.lower().endswith(ZIP_MEMBER_EXTS):
+                raise ConfigError(f"{where}: archive_member must end with one of {ZIP_MEMBER_EXTS}")
+        elif archive_member is not None:
+            raise ConfigError(f"{where}: archive_member is only valid for export_format 'zip'")
+        model_field = b.get("model_field", "model_id")
+        value_field = b.get("value_field", "value")
+        date_field = b.get("date_field")
+        rows_field = b.get("rows_field")
+        effective_fmt = (
+            archive_member.rsplit(".", 1)[-1].lower() if export_format == "zip" and archive_member else export_format
+        )
+        if rows_field is not None and (effective_fmt != "json" or not isinstance(rows_field, str)
+                                       or not FIELD_PATH.fullmatch(rows_field)):
+            raise ConfigError(f"{where}: rows_field must be a field path into a JSON file")
+        row_filter = _parse_row_filter(b.get("row_filter"), where)
+
     if source in FILE_SOURCES:
-        repo, ref, path = b.get("repo"), b.get("ref", "main"), b.get("path")
+        repo, ref = b.get("repo"), b.get("ref", "main")
         if not isinstance(repo, str) or not REPO_ID.fullmatch(repo):
             raise ConfigError(f"{where}: repo must be 'owner/name'")
         if not isinstance(ref, str) or not REF.fullmatch(ref) or ".." in ref:
             raise ConfigError(f"{where}: ref must be a branch, tag, or commit")
-        if (not isinstance(path, str) or not path or path.startswith("/")
-                or ".." in path.split("/") or path.endswith((".html", ".htm"))):
-            raise ConfigError(f"{where}: path must be a relative JSON/CSV/Parquet file path")
+        path = _relative_file(b.get("path"), f"{where}: path")
         export_format = b.get("export_format")
-        formats = HF_FILE_FORMATS if source == "hf_file" else EXPORT_FORMATS
+        formats = HF_FILE_FORMATS if source == "hf_file" else GITHUB_FILE_FORMATS
         if export_format not in formats:
             raise ConfigError(f"{where}: export_format must be one of {sorted(formats)}")
         model_field = b.get("model_field", "model_id")
+        date_field = b.get("date_field")
         rows_field = b.get("rows_field")
-        if rows_field is not None and (export_format != "json" or not isinstance(rows_field, str)
+        if rows_field is not None and (export_format not in ("json", "yaml") or not isinstance(rows_field, str)
                                        or not FIELD_PATH.fullmatch(rows_field)):
-            raise ConfigError(f"{where}: rows_field must be a field path into a JSON file")
-        filters = b.get("row_filter") or {}
-        if not isinstance(filters, dict) or not all(
-                isinstance(k, str) and FIELD_PATH.fullmatch(k) and isinstance(v, (str, int, float, bool))
-                for k, v in filters.items()):
-            raise ConfigError(f"{where}: row_filter must map field paths to scalar values")
-        row_filter = tuple(sorted(filters.items()))
+            raise ConfigError(f"{where}: rows_field must be a field path into a JSON or YAML file")
+        row_filter = _parse_row_filter(b.get("row_filter"), where)
+
     if source == "hf_file":
         repo_type = b.get("repo_type", "dataset")
         if repo_type not in HF_REPO_TYPES:
             raise ConfigError(f"{where}: repo_type must be one of {sorted(HF_REPO_TYPES)}")
     if source == "hf_results" and not REPO_ID.fullmatch(b["dataset_id"]):
         raise ConfigError(f"{where}: dataset_id must be 'owner/name'")
-    if source in ("github", "hf_results", "hf_file"):
-        value_field = b.get("value_field", "value")
-        for name, value in (("model_field", model_field), ("value_field", value_field)):
+    if source in ("github", "hf_results", "hf_file", "export"):
+        if value_field is None:
+            value_field = b.get("value_field", "value")
+        for name, value in (("model_field", model_field), ("value_field", value_field), ("date_field", date_field)):
             if value is not None and (not isinstance(value, str) or not FIELD_PATH.fullmatch(value)):
                 raise ConfigError(f"{where}: {name} must be a field name or dotted path")
     if deprecated and enabled:
@@ -263,6 +328,8 @@ def _parse_benchmark(key: str, use_case: str, b: dict[str, Any], sources: dict) 
         repo=repo, ref=ref, path=path, model_field=model_field, value_field=value_field,
         subcategory=_subcategory(b.get("subcategory"), where), repo_type=repo_type,
         rows_field=rows_field, row_filter=row_filter,
+        license=license_name.strip() if isinstance(license_name, str) else None,
+        date_field=date_field, archive_member=archive_member,
     )
 
 

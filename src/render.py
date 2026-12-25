@@ -42,16 +42,20 @@ METHOD_TEXT = {
 
 
 def build_snapshot(
-    cfg: Config, scores: dict[str, Any], meta: dict[str, Any], records: list[dict[str, Any]] | None = None
+    cfg: Config, scores: dict[str, Any], meta: dict[str, Any], records: list[dict[str, Any]] | None = None,
+    sub_scores: dict[str, dict[str, list[dict[str, Any]]]] | None = None,
 ) -> dict[str, Any]:
     if records is None:
         records = [history.build_record(cfg, scores, meta, [])]
-    subs = scoring.subcategory_scores(cfg, scores)
+    subs = sub_scores if sub_scores is not None else scoring.subcategory_scores(cfg, scores)
     return {
         "meta": meta,
         "method": {
             "missing_score_penalty": cfg.missing_score_penalty,
             "minimum_weighted_coverage": cfg.minimum_weighted_coverage,
+            "retention_days": cfg.retention_days,
+            "min_watchlist_benchmarks": cfg.min_watchlist_benchmarks,
+            "release_stage": cfg.release_stage,
             "note": "Benchmark aggregate; not proof that a model does or does not benchmark-max.",
             **METHOD_TEXT,
         },
@@ -61,7 +65,7 @@ def build_snapshot(
                 "name": b.name, "use_case": b.use_case, "subcategory": b.subcategory, "source": b.source,
                 "dataset_id": b.dataset_id, "task_id": b.task_id, "metric": b.metric,
                 "weight": b.weight, "scale": b.scale, "direction": b.direction,
-                "protocol": b.protocol, "docs_url": b.docs_url,
+                "protocol": b.protocol, "docs_url": b.docs_url, "license": b.license,
                 "transform": scoring.describe_transform(b), "require_verified": b.require_verified,
                 "deprecated": b.deprecated, "replaced_by": b.replaced_by,
             } for b in cfg.enabled_benchmarks()
@@ -103,8 +107,17 @@ ATTRIBUTIONS = (
      'Leaderboard</a> (Apache-2.0)'),
     (lambda b: b["dataset_id"] == "petergpt/bullshit-benchmark",
      'pushback data from <a href="https://github.com/petergpt/bullshit-benchmark">BullshitBench</a> (MIT)'),
+    (lambda b: b["dataset_id"] == "HuggingAI4Engineering/cadgenbench-submissions",
+     'CAD results from <a href="https://huggingface.co/datasets/HuggingAI4Engineering/cadgenbench-submissions">CADGenBench</a> (CC BY 4.0)'),
+    (lambda b: "livebench" in str(b.get("docs_url") or ""),
+     'contamination-free scores from <a href="https://livebench.ai">LiveBench</a> (CC BY 4.0)'),
+    (lambda b: "epoch.ai" in str(b.get("docs_url") or ""),
+     'benchmark hub data from <a href="https://epoch.ai/data/ai-benchmarking-dashboard">Epoch AI</a> (CC BY 4.0)'),
 )
 MEDALS = ("&#129351;", "&#129352;", "&#129353;")
+ALPHA_NOTE = ("Alpha preview: methodology, benchmarks and weights may still change between runs, so earlier "
+              "runs are not guaranteed to be comparable. Comparability epochs and version breaks are tracked "
+              "from version 1.")
 SEARCH_ICON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
                '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>')
 THEME_ICON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
@@ -294,9 +307,16 @@ def render_html(snapshot: dict[str, Any]) -> str:
     use_cases = snapshot["use_cases"]
     colors = {k: PALETTE[i % len(PALETTE)] for i, k in enumerate(use_cases)}
     names = {k: uc["name"] for k, uc in use_cases.items()}
-    models = {r["model"] for uc in use_cases.values() for r in uc["rows"]}
+    models = {
+        r["model"]
+        for uc in use_cases.values()
+        for rows in (uc["rows"], *(sub["rows"] for sub in (uc.get("subcategories") or {}).values()))
+        for r in rows
+    }
     sources = sorted({b["source"] for b in snapshot["benchmarks"].values()})
     generated = str(meta["generated_at"])
+    alpha = method.get("release_stage") == "alpha"
+    stage_label = "alpha preview" if alpha else f'epoch {hist["epoch"]}'
     p: list[str] = [
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -312,7 +332,7 @@ def render_html(snapshot: dict[str, Any]) -> str:
         f'<button class="iconbtn" id="theme" type="button" aria-label="Toggle dark mode">{THEME_ICON}</button></div></header>',
         '<section class="hero" id="top"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span>'
         f'<div class="wrap"><span class="eyebrow"><span class="dot"></span>Updated {_e(generated[:10])} &middot; '
-        f'epoch {_e(hist["epoch"])}</span>'
+        f'{_e(stage_label)}</span>'
         '<h1>Anti-Maxing <span class="grad">Benchmark Aggregate</span></h1>'
         f'<p class="lede">{_e(method["note"])} Scores are rebuilt from maintainer-published results with full provenance.</p>'
         '<div class="kpis">'
@@ -382,8 +402,9 @@ def render_html(snapshot: dict[str, Any]) -> str:
     p.append("</div></section>")
 
     p.append('<section id="history"><h2>Change log and history</h2>'
-             f'<p class="sub">Comparability epoch {_e(hist["epoch"])}. A version break means scores before it are not '
-             "comparable with scores after it.</p>")
+             + (f'<p class="sub">{_e(ALPHA_NOTE)}</p>' if alpha else
+                f'<p class="sub">Comparability epoch {_e(hist["epoch"])}. A version break means scores before it are not '
+                "comparable with scores after it.</p>"))
     p.append(_trend(hist["runs"], names, colors))
     p.append('<div class="card table-card reveal" style="margin-top:14px"><div class="scroll"><table><thead><tr>'
              "<th>Run</th><th>Epoch</th><th>Changes</th><th>Leaders</th></tr></thead><tbody>")
@@ -399,12 +420,15 @@ def render_html(snapshot: dict[str, Any]) -> str:
              f'<p class="note">{_e(method["meaning"])}</p><p>{_e(method["formula"])}</p>'
              f'<p>{_e(method.get("matching", ""))}</p><p>{_e(method["ranking"])}</p>'
              f'<p>Method version {_e(method["version"])}. Unreported results score {_e(method["missing_score_penalty"])}; '
-             f'eligibility threshold {_e(method["minimum_weighted_coverage"])}.</p><h3>Benchmarks</h3>')
+             f'eligibility threshold {_e(method["minimum_weighted_coverage"])}; rolling freshness cutoff '
+             f'{_e(method.get("retention_days", 730))} days; multi-benchmark boards require at least '
+             f'{_e(method.get("min_watchlist_benchmarks", 1))} benchmark(s) to appear.</p><h3>Benchmarks</h3>')
     for key, b in snapshot["benchmarks"].items():
         policy = "verified results only" if b["require_verified"] else "all verification states shown"
+        lic = f" · license {_e(b['license'])}" if b.get("license") else ""
         p.append(f'<details><summary>{_e(b["name"])} <span class="chip">{_e(key)}</span></summary>'
                  f'<p>{_safe_link(b["docs_url"], "Benchmark documentation")} &middot; {_e(b["source"])} / '
-                 f'{_e(b["dataset_id"])}, metric {_e(b["metric"])}, weight {_e(b["weight"])}; {_e(policy)}.</p>'
+                 f'{_e(b["dataset_id"])}, metric {_e(b["metric"])}, weight {_e(b["weight"])}{lic}; {_e(policy)}.</p>'
                  + (f'<p>Protocol: {_e(b["protocol"])}</p>' if b.get("protocol") else "")
                  + f'<p>transform: {_e(b["transform"])}</p></details>')
     p.append("</section></main>")
@@ -431,7 +455,12 @@ def write_site(snapshot: dict[str, Any], out_dir: Path, records: list[dict[str, 
         out_dir / "data" / "latest.json": json.dumps(snapshot, indent=2, sort_keys=True) + "\n",
     }
     if records:
-        (out_dir / "data" / "history").mkdir(exist_ok=True)
+        hist_dir = out_dir / "data" / "history"
+        hist_dir.mkdir(exist_ok=True)
+        keep = {f"{rec['run_id']}.json" for rec in records}
+        for stale in hist_dir.glob("*.json"):
+            if stale.name not in keep:
+                stale.unlink()
     for rec in records:
         pages[out_dir / "data" / "history" / f"{rec['run_id']}.json"] = json.dumps(rec, indent=2, sort_keys=True) + "\n"
     for path, content in pages.items():

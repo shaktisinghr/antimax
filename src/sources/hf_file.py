@@ -1,4 +1,4 @@
-"""Structured JSON/CSV/Parquet results file in a Hugging Face dataset or Space repository.
+"""Structured JSON/JSONL/CSV/YAML/Parquet results file in a Hugging Face dataset or Space repo.
 
 The repo is pinned to the commit SHA reported by the Hub at the start of the run and the file is
 read from that SHA. Rows come from the benchmark maintainer's own published leaderboard file, so
@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from ..config import Benchmark
 from .base import Cache, RawScore, SourceError, http_get_bytes, http_get_json, http_get_text
-from .github_file import load_rows, parse_rows
+from .github_file import _accept_for, load_rows, parse_rows
 
 
 def _api(bench: Benchmark, base: str) -> str:
@@ -62,7 +62,7 @@ def fetch(
         load_pq = lambda: load_parquet(get_bytes(url, headers, accept="application/octet-stream"), bench)  # noqa: E731
         rows = cache.get_or_fetch(parts, load_pq) if cache else load_pq()
     else:
-        accept = "application/json" if bench.export_format == "json" else "text/csv"
+        accept = _accept_for(bench.export_format)
         load = lambda: get_text(url, headers, accept=accept)  # noqa: E731
         text = cache.get_or_fetch(parts, load) if cache else load()
         rows = load_rows(text, bench)
