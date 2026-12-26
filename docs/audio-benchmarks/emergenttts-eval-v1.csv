@@ -1,0 +1,19 @@
+model,voice,condition,emotions_wer_pct,emotions_win_pct,foreign_words_wer_pct,foreign_words_win_pct,paralinguistics_wer_pct,paralinguistics_win_pct,complex_pronunciation_wer_pct,complex_pronunciation_win_pct,questions_wer_pct,questions_win_pct,syntactic_complexity_wer_pct,syntactic_complexity_win_pct,overall_wer_pct,overall_win_pct,parsing_failures,predicted_mos
+gpt-4o-mini-tts,Alloy,baseline,0.72,,13.45,,20.55,,29.90,,0.42,,1.04,,10.61,,,4.23
+Suno Bark,v2/en_speaker_6,standard,4.31,0.00,26.11,10.89,33.26,6.60,55.88,8.36,3.01,15.00,6.07,12.50,20.71,8.90,0,3.61
+Sesame1B,,standard,17.07,7.32,45.27,10.35,49.63,18.92,80.97,7.40,2.74,31.78,4.30,18.88,32.32,15.96,4,3.38
+Zyphra/Zonos,exampleaudio,standard,7.32,9.67,28.52,11.96,25.33,13.75,45.00,7.95,7.66,26.78,4.13,28.13,19.12,16.55,2,3.39
+Tortoise-TTS,random,standard,13.04,17.92,29.61,10.00,64.93,14.28,51.87,1.59,10.44,28.28,6.35,30.82,28.62,17.67,1,3.03
+MiniCPM,,standard,12.36,31.83,33.46,6.42,58.48,21.50,82.15,1.84,5.21,32.50,3.08,37.50,31.40,22.36,4,3.54
+Qwen 2.5 Omni,Chelsie,standard,1.22,41.18,26.98,11.07,57.48,17.44,64.07,3.30,12.77,49.28,1.66,36.96,26.58,27.07,7,4.09
+Qwen 2.5 Omni,Chelsie,strong,2.41,41.60,26.77,11.42,58.44,20.25,49.51,6.12,0.87,51.78,3.47,38.57,23.03,28.77,1,4.09
+Orpheus TTS,Tara,standard,1.81,31.78,22.31,17.5,40.94,39.82,41.04,10.61,1.48,39.64,1.63,38.92,17.71,30.12,0,3.76
+DeepGram Aura-2,Thalia-en,standard,3.45,29.28,21.41,18.75,23.73,21.14,54.49,33.81,1.24,48.21,1.36,43.70,16.83,32.44,4,4.33
+11Labs eleven multilingual v2,Brian,standard,0.63,30.35,14.44,35.53,21.51,45.53,31.44,14.48,0.49,39.46,1.15,35.53,11.19,33.89,0,3.55
+HumeAI,,strong,0.83,61.60,21.05,34.64,19.84,36.91,37.14,34.28,0.38,43.21,0.93,44.64,12.85,42.73,1,4.18
+gpt-4o-mini-tts,Alloy,strong,0.71,59.17,12.07,57.32,21.33,58.75,31.57,52.44,0.66,52.67,0.84,57.14,10.76,56.32,2,4.20
+gpt-4o-mini-audio-preview,Alloy,standard,0.95,55.89,14.48,59.82,19.04,52.86,32.27,30.61,0.55,47.32,0.88,48.75,10.92,49.60,1,4.19
+gpt-4o-mini-audio-preview,Alloy,strong,9.34,59.13,12.70,58.92,20.92,62.59,37.14,28.68,0.74,48.21,0.72,53.40,13.09,52.31,5,4.18
+gpt-4o-audio-preview,Alloy,standard,1.03,48.57,14.72,60.17,23.16,66.78,35.89,40.81,1.19,47.5,1.25,57.14,12.38,53.76,0,4.09
+gpt-4o-audio-preview,Alloy,strong,0.93,61.64,13.75,62.5,20.56,68.21,36.92,49.59,1.72,47.85,1.26,56.85,12.00,57.95,4,4.06
+gpt-4o-audio-preview,Ballad,strong,1.82,88.84,13.30,60.17,21.15,82.14,35.32,40.40,1.38,56.96,1.16,59.53,11.87,65.17,4,3.83

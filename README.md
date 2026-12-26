@@ -26,6 +26,9 @@ A reproducible, static leaderboard for comparing AI models across anti-maxing be
 - Publishes machine-readable snapshots at `data/latest.json` and date-stamped history records at `data/history/`.
 - Detects methodology or configuration changes and separates them into new comparability epochs so historical trends remain trustworthy. This tracking is suspended while `system.release_stage` is `alpha` (the current stage); it starts when the stage is set to `stable` at version 1.
 - Refreshes on default-branch pushes, twice monthly, and on manual workflow dispatch with GitHub Actions, while preserving the last successful GitHub Pages deployment if a run fails.
+
+The [audio benchmark archive](docs/audio-benchmarks/README.md) provides reusable speech-generation scores for research. It is not part of the published rankings.
+
 ## GitHub Pages setup
 A repository administrator must enable Pages once: open [Settings → Pages](https://github.com/shaktisinghr/antimax/settings/pages) and select **GitHub Actions** under **Build and deployment → Source**. The workflow token cannot create the Pages site. If **Check GitHub Pages configuration** reports `Not Found`, check this setting before re-running the workflow.
 
